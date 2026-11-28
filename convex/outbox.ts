@@ -9,7 +9,8 @@ import { internal } from './_generated/api'
 import { v } from 'convex/values'
 import { authComponent,createAuth } from './auth'
 import { admin } from './admin'
-import { transactionalEmail,adminInvitationEmail } from './lib/emailTemplate'
+import { transactionalEmail,unifiedLoginEmail } from './lib/emailTemplate'
+import {emailChallengeLink} from '../src/features/access/emailChallenge'
 const BACKOFF=[60_000,300_000,1_800_000,7_200_000,21_600_000],MAX_ATTEMPTS=BACKOFF.length+1
 type Kind='request_received'|'new_request'|'access_granted'|'document_published'|'qa_answer'|'admin_invite'
 const site=()=>process.env.SITE_URL??'https://dataroom.africandigitconsulting.com'
@@ -65,10 +66,10 @@ export const deliver=internalAction({args:{id:v.id('emailOutbox')},handler:async
    const invite=await ctx.runQuery(internal.outbox.invitationForDelivery,{key:job.key,to:job.to})
    if(!invite){await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Invitation inactive',retryable:false});return}
    let captured=''
-   const auth=createAuth(ctx,async(email,link)=>{if(email!==job.to)throw Error('Unexpected recipient');captured=link})
-   await auth.api.signInMagicLink({body:{email:job.to,callbackURL:'/admin',newUserCallbackURL:'/admin',errorCallbackURL:'/connexion?next=%2Fadmin'},headers:new Headers({origin:site()})})
+   const auth=createAuth(ctx,undefined,async(email,otp)=>{if(email!==job.to)throw Error('Unexpected recipient');captured=otp})
+   await auth.api.sendVerificationOTP({body:{email:job.to,type:'sign-in'},headers:new Headers({origin:site()})})
    if(!captured)throw Error('Missing verification link')
-   content=adminInvitationEmail(site(),captured,invite.expires)
+   content=unifiedLoginEmail(site(),emailChallengeLink(site(),job.to,captured,'/admin'),captured,true,invite.expires)
    // Fresh token per attempt: provider idempotency is per attempt, no token persisted in outbox.
    deliveryKey=job.key+':'+job.attempts
   }

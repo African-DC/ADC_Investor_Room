@@ -10,8 +10,13 @@ for(const viewport of [{width:1317,height:605},{width:1024,height:600},{width:39
   await page.getByLabel('Nom complet').fill('Test Investor');await page.getByLabel('Adresse e-mail').fill('test@example.com');await page.getByRole('button',{name:'Continuer'}).click();await check()
  })
 }
-test('admin login offers link or OTP and mandatory MFA',async({page})=>{
- await page.goto('/connexion?next=/admin');await expect(page.getByRole('button',{name:'Lien par e-mail'})).toHaveAttribute('aria-pressed','true')
- await page.getByRole('button',{name:'Code OTP'}).click();await expect(page.getByRole('button',{name:'Recevoir mon code'})).toBeVisible();await expect(page.getByText(/Authenticator reste obligatoire/)).toBeVisible()
- await page.getByRole('button',{name:'Lien par e-mail'}).click();await expect(page.getByRole('button',{name:'Recevoir mon lien'})).toBeVisible()
+test('admin login has one email request and preserves mandatory MFA',async({page})=>{
+ await page.goto('/connexion?next=/admin')
+ await expect(page.getByRole('button',{name:'Recevoir mon accès'})).toBeEnabled()
+ await expect(page.getByRole('button',{name:'Lien par e-mail'})).toHaveCount(0)
+ await expect(page.getByRole('button',{name:'Code OTP'})).toHaveCount(0)
+ await expect(page.getByText(/Authenticator reste obligatoire/)).toBeVisible()
+ await page.getByRole('button',{name:'J’ai déjà reçu un code'}).click()
+ await expect(page.getByLabel('Code reçu par e-mail')).toBeVisible()
+ await expect(page.getByText(/Authenticator reste obligatoire/)).toBeVisible()
 })

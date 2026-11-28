@@ -6,11 +6,12 @@ import { convex } from '@convex-dev/better-auth/plugins'
 import { components } from './_generated/api'
 import type { DataModel } from './_generated/dataModel'
 import authConfig from './auth.config'
-import { magicLinkEmail,otpEmail } from './lib/emailTemplate'
+import { magicLinkEmail,unifiedLoginEmail } from './lib/emailTemplate'
+import {emailChallengeLink,loginDestination} from '../src/features/access/emailChallenge'
 export const authComponent=createClient<DataModel>(components.betterAuth)
 function required(name:string){const value=process.env[name];if(!value)throw new Error('Authentication configuration missing');return value}
 function seconds(name:string,fallback:number,min:number,max:number){const raw=Number(process.env[name]);return Number.isFinite(raw)&&raw>=min&&raw<=max?Math.floor(raw):fallback}
-export const createAuth=(ctx:GenericCtx<DataModel>,captureMagicLink?:(email:string,link:string)=>Promise<void>)=>{
+export const createAuth=(ctx:GenericCtx<DataModel>,captureMagicLink?:(email:string,link:string)=>Promise<void>,captureOtp?:(email:string,otp:string)=>Promise<void>)=>{
  const siteUrl=required('SITE_URL')
  return betterAuth({
   baseURL:siteUrl,secret:required('BETTER_AUTH_SECRET'),database:authComponent.adapter(ctx),
@@ -28,9 +29,13 @@ export const createAuth=(ctx:GenericCtx<DataModel>,captureMagicLink?:(email:stri
     if(!response.ok)throw new Error('Email service unavailable')
    }
   }),emailOTP({otpLength:6,expiresIn:600,allowedAttempts:5,storeOTP:'hashed',disableSignUp:false,
-   sendVerificationOTP:async({email,otp,type})=>{
+   sendVerificationOTP:async({email,otp,type},requestCtx)=>{
     if(type!=='sign-in')throw Error('Unsupported OTP purpose')
-    const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+required('RESEND_API_KEY'),'Content-Type':'application/json'},body:JSON.stringify({from:required('MAIL_FROM'),to:[email],...otpEmail(siteUrl,otp)})})
+    if(captureOtp){await captureOtp(email,otp);return}
+    const next=loginDestination(requestCtx?.headers?.get('x-adc-login-next')??requestCtx?.request?.headers.get('x-adc-login-next'),'/access')
+    let name:string|undefined
+    if(next==='/access'||next==='/invite'){try{const raw=requestCtx?.headers?.get('x-adc-login-name')??requestCtx?.request?.headers.get('x-adc-login-name');if(raw&&raw.length<=1440){const value=decodeURIComponent(raw).trim();if(value&&value.length<=120)name=value}}catch{/* optional display name only */}}
+    const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+required('RESEND_API_KEY'),'Content-Type':'application/json'},body:JSON.stringify({from:required('MAIL_FROM'),to:[email],...unifiedLoginEmail(siteUrl,emailChallengeLink(siteUrl,email,otp,next,name),otp,next==='/admin')}),signal:AbortSignal.timeout(10000)})
     if(!response.ok)throw Error('Email service unavailable')
    }
   }),convex({authConfig})]
