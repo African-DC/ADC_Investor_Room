@@ -4,7 +4,7 @@ import {ArrowRight,Mail,MailCheck,ShieldCheck} from 'lucide-react'
 import {authClient} from '../lib/auth-client'
 import {JourneyFrame,type Lang} from '../features/onboarding/JourneyFrame'
 import {loginDestination} from '../features/access/emailChallenge'
-export const Route=createFileRoute('/connexion')({validateSearch:(s:Record<string,unknown>)=>({next:loginDestination(s.next)}),head:()=>({meta:[{title:'Connexion · ADC Investor Room'}]}),component:SignIn})
+export const Route=createFileRoute('/connexion')({validateSearch:(s:Record<string,unknown>)=>({next:loginDestination(s.next)}),headers:()=>({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'}),head:()=>({meta:[{title:'Connexion · ADC Investor Room'}]}),component:SignIn})
 function SignIn(){
  const {next}=Route.useSearch(),[lang,setLang]=useState<Lang>('fr'),fr=lang==='fr'
  const [email,setEmail]=useState(''),[otp,setOtp]=useState(''),[state,setState]=useState<'idle'|'sending'|'sent'|'error'|'invalid'>('idle'),[verifying,setVerifying]=useState(false),[codeError,setCodeError]=useState(false),[sentAt,setSentAt]=useState(0),[now,setNow]=useState(0),[ready,setReady]=useState(false),[hasExistingCode,setHasExistingCode]=useState(false)

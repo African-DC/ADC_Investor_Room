@@ -47,7 +47,7 @@ export function Welcome(){
   if(!parsed.success){go(1);setErrors(parsed.error.issues.map(i=>String(i.path[0])));return}
   setSending(true);setSendError(false)
   try{
-   const result=await authClient.emailOtp.sendVerificationOtp({email:parsed.data.email,type:'sign-in'},{headers:{'x-adc-login-next':pendingInvite()?'/invite':'/access'}})
+   const result=await authClient.emailOtp.sendVerificationOtp({email:parsed.data.email,type:'sign-in'},{headers:{'x-adc-login-next':pendingInvite()?'/invite':'/access','x-adc-login-name':encodeURIComponent(parsed.data.name)}})
    if(result.error)throw new Error('Request failed')
    setSent(true);sound.play('success')
   }catch{setSendError(true)}finally{setSending(false)}

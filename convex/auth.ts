@@ -33,7 +33,9 @@ export const createAuth=(ctx:GenericCtx<DataModel>,captureMagicLink?:(email:stri
     if(type!=='sign-in')throw Error('Unsupported OTP purpose')
     if(captureOtp){await captureOtp(email,otp);return}
     const next=loginDestination(requestCtx?.headers?.get('x-adc-login-next')??requestCtx?.request?.headers.get('x-adc-login-next'),'/access')
-    const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+required('RESEND_API_KEY'),'Content-Type':'application/json'},body:JSON.stringify({from:required('MAIL_FROM'),to:[email],...unifiedLoginEmail(siteUrl,emailChallengeLink(siteUrl,email,otp,next),otp,next==='/admin')}),signal:AbortSignal.timeout(10000)})
+    let name:string|undefined
+    if(next==='/access'||next==='/invite'){try{const raw=requestCtx?.headers?.get('x-adc-login-name')??requestCtx?.request?.headers.get('x-adc-login-name');if(raw&&raw.length<=1440){const value=decodeURIComponent(raw).trim();if(value&&value.length<=120)name=value}}catch{/* optional display name only */}}
+    const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+required('RESEND_API_KEY'),'Content-Type':'application/json'},body:JSON.stringify({from:required('MAIL_FROM'),to:[email],...unifiedLoginEmail(siteUrl,emailChallengeLink(siteUrl,email,otp,next,name),otp,next==='/admin')}),signal:AbortSignal.timeout(10000)})
     if(!response.ok)throw Error('Email service unavailable')
    }
   }),convex({authConfig})]
