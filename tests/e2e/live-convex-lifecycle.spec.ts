@@ -1,0 +1,17 @@
+import {test,expect} from '@playwright/test'
+test('real Convex React provider survives strict effect replay, room changes and remounts',async({page})=>{
+ const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message))
+ await page.route('**/api/auth/get-session',route=>route.fulfill({json:null}))
+ await page.route('**/api/auth/convex/token',route=>route.fulfill({status:401,json:{}}))
+ await page.routeWebSocket(/wss:\/\/fixture\.convex\.cloud\//,()=>{})
+ await page.goto('/dev-preview?state=live-convex-lifecycle')
+ const active=page.getByRole('button',{name:'Connexion de test active'})
+ await expect(active).toBeVisible();await active.click()
+ await page.getByRole('button',{name:'Changer de salle'}).click()
+ await expect(active).toBeVisible();await active.click()
+ await page.getByRole('button',{name:'Démonter'}).click()
+ await expect(active).toHaveCount(0)
+ await page.getByRole('button',{name:'Remonter'}).click()
+ await expect(active).toBeVisible();await active.click()
+ expect(errors).toEqual([])
+})

@@ -21,6 +21,7 @@ export const Route = createRootRoute({
  }),
  component: Root,
  notFoundComponent: NotFound,
+ errorComponent: RouteFailure,
 })
 function Root(){return <html lang="fr"><head><HeadContent/></head><body><Outlet/><Scripts/></body></html>}
 function NotFound(){
@@ -31,4 +32,9 @@ function NotFound(){
   <p className="frame-lead">{lang==='fr'?'La page demandée est introuvable ou n’est plus disponible. Reprenons depuis l’accueil.':'The page you requested cannot be found or is no longer available. Let’s start again from the welcome page.'}</p>
   <a className="primary journey-primary" href="/"><span>{lang==='fr'?'Retour à l’accueil':'Back to welcome'}</span><ArrowRight size={19}/></a>
  </JourneyFrame>
+}
+
+function RouteFailure(){
+ const [lang,setLang]=useState<Lang>('fr'),fr=lang==='fr'
+ return <JourneyFrame space="neutral" lang={lang} setLang={setLang} tone="alert"><h1>{fr?'Connexion momentanément interrompue.':'Connection temporarily interrupted.'}</h1><p className="frame-lead">{fr?'Nous n’avons pas pu afficher cette page. Rechargez-la pour rétablir la connexion. Vos droits d’accès restent protégés.':'We could not display this page. Reload to reconnect. Your access permissions remain protected.'}</p><button className="primary journey-primary" onClick={()=>location.reload()}>{fr?'Rétablir la connexion':'Reconnect'}<ArrowRight size={19}/></button><a className="secondary journey-link" href="/">{fr?'Retour à l’accueil':'Back to welcome'}</a></JourneyFrame>
 }
