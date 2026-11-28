@@ -1,0 +1,25 @@
+import {test,expect} from '@playwright/test'
+test('failed draft keeps edits and allows retry',async({page})=>{
+ await page.goto('/dev-preview?state=editor-save-fail')
+ const title=page.getByPlaceholder('Titre de la page');await expect(title).toHaveValue('African Digit Consulting')
+ await title.fill('Texte modifié ADC')
+ const save=page.getByRole('button',{name:'Enregistrer le brouillon'})
+ await expect(save).toBeEnabled();await save.click()
+ await expect(page.getByRole('alert')).toContainText('Enregistrement non confirmé')
+ await expect(title).toHaveValue('Texte modifié ADC');await expect(save).toBeEnabled()
+})
+test('editor can add and preview a photo and confirm a draft',async({page})=>{
+ await page.goto('/dev-preview?state=editor')
+ await expect(page.getByPlaceholder('Titre de la page')).toHaveValue('African Digit Consulting')
+ await page.getByRole('button',{name:'Ajouter une photo'}).click()
+ await page.getByLabel('Importer une photo').setInputFiles({name:'photo.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1sAAAAASUVORK5CYII=','base64')})
+ await expect(page.getByRole('button',{name:'Remplacer'})).toBeVisible()
+ await page.getByPlaceholder('Description de l’image (accessibilité, obligatoire)').fill('Photo ADC')
+ const save=page.getByRole('button',{name:'Enregistrer le brouillon'});await expect(save).toBeEnabled();await save.click();await expect(save).toBeDisabled()
+})
+test('read-only reviewer sees the missing editing permission',async({page})=>{
+ await page.goto('/dev-preview?state=editor-readonly')
+ await expect(page.getByText('Accès en lecture / relecture.')).toBeVisible()
+ await expect(page.getByRole('button',{name:'Ajouter une photo'})).toHaveCount(0)
+ await expect(page.getByPlaceholder('Titre de la page')).toBeDisabled()
+})

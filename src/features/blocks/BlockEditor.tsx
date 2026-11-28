@@ -26,7 +26,9 @@ export function emptyBlock(type:BlockType):Block{const id=newId();switch(type){
 }}
 export function BlockEditor({value,onChange,documents,images,upload}:{value:Block[];onChange:(b:Block[])=>void;documents:Doc[];images:ImageMap;upload:Uploader}){
  const [menuAt,setMenuAt]=useState<number|null>(null),[dragging,setDragging]=useState<number|null>(null),[over,setOver]=useState<number|null>(null)
- const set=(i:number,b:Block)=>onChange(value.map((x,k)=>k===i?b:x))
+ const latest=useRef(value);latest.current=value
+ const changed=useRef(onChange);changed.current=onChange
+ const set=(id:string,b:Block)=>changed.current(latest.current.map(x=>x.id===id?b:x))
  const insert=(i:number,type:BlockType)=>{const next=[...value];next.splice(i,0,emptyBlock(type));onChange(next);setMenuAt(null)}
  const move=(from:number,to:number)=>{if(to<0||to>=value.length||from===to)return;const next=[...value];const [b]=next.splice(from,1);next.splice(to,0,b);onChange(next)}
  const Inserter=({at}:{at:number})=><div className={'be-insert'+(menuAt===at?' open':'')}><button type="button" className="be-plus" aria-label="Ajouter un bloc" aria-expanded={menuAt===at} onClick={()=>setMenuAt(menuAt===at?null:at)}><Plus size={15}/></button>{menuAt===at&&<div className="be-menu" role="menu">{palette.map(p=><button type="button" role="menuitem" key={p.type} onClick={()=>insert(at,p.type)}><p.icon size={18}/><span><b>{p.label}</b><small>{p.hint}</small></span></button>)}<button type="button" className="be-menu-close" aria-label="Fermer" onClick={()=>setMenuAt(null)}><X size={14}/></button></div>}</div>
@@ -37,7 +39,7 @@ export function BlockEditor({value,onChange,documents,images,upload}:{value:Bloc
    <section className={'be-block'+(dragging===i?' is-dragging':'')+(over===i&&dragging!==null&&dragging!==i?' is-over':'')} onDragOver={e=>{if(dragging===null)return;e.preventDefault();setOver(i)}} onDrop={e=>{e.preventDefault();if(dragging!==null)move(dragging,i);setDragging(null);setOver(null)}}>
     <header className="be-bar"><span className="be-handle" draggable onDragStart={e=>{setDragging(i);e.dataTransfer.effectAllowed='move'}} onDragEnd={()=>{setDragging(null);setOver(null)}} title="Glisser pour déplacer"><GripVertical size={16}/></span><span className="be-type"><meta.icon size={14}/>{meta.label}</span>
      <span className="be-tools"><button type="button" aria-label="Monter" disabled={i===0} onClick={()=>move(i,i-1)}><ArrowUp size={15}/></button><button type="button" aria-label="Descendre" disabled={i===value.length-1} onClick={()=>move(i,i+1)}><ArrowDown size={15}/></button><button type="button" aria-label="Dupliquer" onClick={()=>{const next=[...value];next.splice(i+1,0,{...structuredClone(b),id:newId()});onChange(next)}}><Copy size={15}/></button><button type="button" aria-label="Supprimer" className="danger" onClick={()=>onChange(value.filter((_,k)=>k!==i))}><Trash2 size={15}/></button></span></header>
-    <div className="be-body">{fields(b,v=>set(i,v),documents,images,upload)}</div>
+    <div className="be-body">{fields(b,v=>set(b.id,v),documents,images,upload)}</div>
    </section><Inserter at={i+1}/></div>})}
  </div>
 }
