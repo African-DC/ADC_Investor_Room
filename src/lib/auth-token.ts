@@ -2,8 +2,8 @@
 export class AuthTokenError extends Error {
  constructor(readonly reason:'network'|'upstream'|'rate-limit'|'invalid-response',readonly status?:number,readonly retryAfterSeconds?:number){super('Convex token exchange failed');this.name='AuthTokenError'}
 }
-export async function requestConvexToken(siteUrl:string,credentials:{cookie?:string;authorization?:string},request:typeof fetch=fetch):Promise<string|undefined>{
- if(!credentials.cookie&&!credentials.authorization)return undefined
+export async function requestConvexToken(siteUrl:string,credentials:{cookie?:string;authorization?:string},request:typeof fetch=fetch,onMissing?:(reason:'no-credentials'|'session-rejected')=>void):Promise<string|undefined>{
+ if(!credentials.cookie&&!credentials.authorization){onMissing?.('no-credentials');return undefined}
  const headers=new Headers({accept:'application/json','accept-encoding':'identity'})
  if(credentials.cookie)headers.set('cookie',credentials.cookie)
  if(credentials.authorization)headers.set('authorization',credentials.authorization)
@@ -12,7 +12,7 @@ export async function requestConvexToken(siteUrl:string,credentials:{cookie?:str
   let response:Response
   try{response=await request(endpoint,{method:'GET',headers,cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(8000)})}
   catch{if(attempt===0)continue;throw new AuthTokenError('network')}
-  if(response.status===401)return undefined
+  if(response.status===401){await response.body?.cancel().catch(()=>{});onMissing?.('session-rejected');return undefined}
   if(response.status===429){const delay=retryDelay(response.headers);await response.body?.cancel().catch(()=>{});throw new AuthTokenError('rate-limit',429,delay)}
   if(!response.ok){if(attempt===0&&(response.status===408||response.status>=500)){await response.body?.cancel().catch(()=>{});continue}throw new AuthTokenError('upstream',response.status)}
   try{const body:unknown=await response.json();if(typeof body==='object'&&body!==null&&'token' in body&&typeof body.token==='string'&&body.token.length>0)return body.token}catch{/* no upstream body in logs */}
