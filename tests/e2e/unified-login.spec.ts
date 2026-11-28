@@ -21,3 +21,16 @@ test('email CTA redeems only on explicit click and posts the same OTP',async({pa
  await expect(page.getByRole('alert')).toContainText('Lien expiré')
  expect(requests).toBe(1)
 })
+
+test('a recipient can enter an existing invitation code without sending another email',async({page})=>{
+ let sends=0,verifications=0
+ await page.route('**/api/auth/email-otp/send-verification-otp',async route=>{sends++;await route.fulfill({json:{success:true}})})
+ await page.route('**/api/auth/sign-in/email-otp',async route=>{verifications++;expect(route.request().postDataJSON()).toMatchObject({email:'admin@example.com',otp:'012345'});await route.fulfill({status:400,json:{message:'Invalid OTP'}})})
+ await page.goto('/connexion?next=%2Fadmin')
+ await page.getByRole('button',{name:'J’ai déjà reçu un code'}).click()
+ await page.getByLabel('Adresse e-mail').fill('admin@example.com')
+ await page.getByLabel('Code reçu par e-mail').fill('012345')
+ await page.getByRole('button',{name:'Vérifier mon code'}).click()
+ await expect(page.getByRole('alert')).toContainText('Code invalide')
+ expect(sends).toBe(0);expect(verifications).toBe(1)
+})
