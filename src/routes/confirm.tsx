@@ -2,6 +2,8 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useEffect,useRef,useState } from 'react'
 import { ArrowLeft, ArrowRight, ShieldCheck, ShieldAlert } from 'lucide-react'
 import { verifiedLink } from '../features/access/confirm'
+import {readEmailChallenge} from '../features/access/emailChallenge'
+import {authClient} from '../lib/auth-client'
 import { JourneyFrame } from '../features/onboarding/JourneyFrame'
 import type { Lang } from '../features/onboarding/JourneyFrame'
 export const Route=createFileRoute('/confirm')({component:Confirm,head:()=>({meta:[{name:'referrer',content:'no-referrer'},{title:'Confirmer l’accès · ADC Investor Room'}]})})
@@ -11,20 +13,23 @@ const copy={
 } as const
 function Confirm(){
  const read=useRef(false)
+ const [challenge,setChallenge]=useState<ReturnType<typeof readEmailChallenge>>(null),[failed,setFailed]=useState(false)
  const [link,setLink]=useState<string|null>(null),[ready,setReady]=useState(false),[going,setGoing]=useState(false),[lang,setLang]=useState<Lang>('fr')
  useEffect(()=>{
   if(read.current)return
   read.current=true
-  try{const raw=new URLSearchParams(location.hash.slice(1)).get('next');setLink(raw?verifiedLink(raw,location.origin):null)}finally{history.replaceState(null,'',location.pathname);setReady(true)}
+  try{const raw=new URLSearchParams(location.hash.slice(1)).get('next');setLink(raw?verifiedLink(raw,location.origin):null);setChallenge(readEmailChallenge(location.hash))}finally{history.replaceState(null,'',location.pathname);setReady(true)}
  },[])
  const t=copy[lang]
- const isAdmin=!!link&&new URL(link,'https://x.invalid').searchParams.get('callbackURL')==='/admin',space=isAdmin?'admin' as const:link?'investor' as const:'neutral' as const
+ const isAdmin=challenge?.next==='/admin'||(!!link&&new URL(link,'https://x.invalid').searchParams.get('callbackURL')==='/admin'),space=isAdmin?'admin' as const:link||challenge?'investor' as const:'neutral' as const
+ async function confirmAccess(){if(going)return;setGoing(true);setFailed(false);if(link){location.assign(link);return}if(!challenge)return;try{const result=await authClient.signIn.emailOtp({email:challenge.email,otp:challenge.otp});if(result.error)throw Error('Invalid');location.replace(challenge.next)}catch{setFailed(true);setGoing(false)}}
  if(!ready)return <JourneyFrame space="neutral" lang={lang} setLang={setLang}><div className="frame-loading" aria-busy="true"/></JourneyFrame>
- return <JourneyFrame space={space} lang={lang} setLang={setLang} tone={link?'default':'alert'}>
-  {link?<>
+ return <JourneyFrame space={space} lang={lang} setLang={setLang} tone={link||challenge?'default':'alert'}>
+  {link||challenge?<>
    <div className="frame-emblem"><ShieldCheck size={30} aria-hidden="true"/></div>
    <p className="journey-kicker">{isAdmin?t.adminKicker:t.kicker}</p><h1>{t.title}</h1><p className="frame-lead">{isAdmin?t.adminBody:t.body}</p>
-   <button className="primary journey-primary" disabled={going} onClick={()=>{setGoing(true);location.assign(link)}}>{going?t.going:t.cta}<ArrowRight size={19}/></button>
+   <button className="primary journey-primary" disabled={going} onClick={()=>void confirmAccess()}>{going?t.going:t.cta}<ArrowRight size={19}/></button>
+   {failed&&<p role="alert" className="frame-status error">{lang==='fr'?'Lien expiré, déjà utilisé ou connexion indisponible. Demandez un nouvel e-mail si nécessaire.':'Link expired, used or connection unavailable. Request a new email if needed.'} <a href={'/connexion?next='+encodeURIComponent(challenge?.next??'/investor')}>{t.again}</a></p>}
    <p className="frame-note">{t.why}</p>
   </>:<>
    <div className="frame-emblem is-alert"><ShieldAlert size={30} aria-hidden="true"/></div>

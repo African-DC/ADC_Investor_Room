@@ -3,9 +3,10 @@ test('missing invitation gives a recovery instruction, not an invalid link error
  await page.goto('/invite')
  await expect(page.getByRole('heading',{name:'Invitation à rouvrir.'})).toBeVisible()
 })
-test('invitation sign-in defaults to email OTP to stay in the same browser',async({page})=>{
+test('invitation sign-in presents one combined email request',async({page})=>{
  await page.goto('/connexion?next=%2Finvite')
- await expect(page.getByRole('button',{name:'Code OTP'})).toHaveAttribute('aria-pressed','true')
+ await expect(page.getByRole('button',{name:'Recevoir mon accès'})).toBeVisible()
+ await expect(page.getByRole('button',{name:'Code OTP'})).toHaveCount(0)
 })
 test('room entry is not presented as all sections',async({page})=>{
  await page.goto('/dev-preview?state=admin#access')
