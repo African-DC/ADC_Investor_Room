@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { UserPlus,ShieldCheck,Trash2,Mail,Clock,Settings2,Search } from 'lucide-react'
+import { UserPlus,ShieldCheck,Trash2,Mail,Clock,Settings2,Search,LockKeyhole,CheckCircle2 } from 'lucide-react'
 import { confirm } from '@ui-sdk/react/alert-dialog'
 import type { AdminCommand } from './contracts'
 type Member={id:string;name:string;email:string;capabilities:string[];revoked:boolean;self:boolean}
@@ -14,9 +14,10 @@ export function TeamPanel({roomId,members,invites,myCaps,busy,run}:{roomId:strin
  const selected=members.find(m=>m.id===edit)
  const changed=editCaps.length!==baseline.length||editCaps.some(c=>!baseline.includes(c))
  const conflict=!!selected&&(selected.capabilities.length!==baseline.length||selected.capabilities.some(c=>!baseline.includes(c)))
+ const saveBlocked=busy||saving||conflict||!editCaps.length
  const filtered=members.filter(m=>!search.trim()||[m.name,m.email].some(v=>v.toLowerCase().includes(search.trim().toLowerCase()))||m.id===edit)
  async function saveMember(){
-  if(!selected||selected.self||selected.revoked||busy||saving||conflict||!changed||!editCaps.length)return
+  if(!selected||selected.self||selected.revoked||busy||saving||conflict||!editCaps.length)return
   setSaving(true);setSaveError(false);let confirmed=false
   try{await run({kind:'teamSetCaps',roomId,membershipId:selected.id,capabilities:editCaps,expectedCapabilities:baseline},()=>{confirmed=true;setEdit(null)})}catch{/* Keep the form open on transport failure. */}finally{setSaving(false);if(!confirmed)setSaveError(true)}
  }
@@ -38,15 +39,21 @@ export function TeamPanel({roomId,members,invites,myCaps,busy,run}:{roomId:strin
     <div className="tm-tags">{m.revoked?<span className="am-badge b-revoked">Révoqué</span>:m.capabilities.map(c=><span key={c} className="tm-tag">{CAP_LABELS[c]?.[0]??c}</span>)}</div>
     {!m.self&&!m.revoked&&edit!==m.id&&<div className="tm-actions"><button className="dr-btn ghost" disabled={busy||saving||edit!==null} onClick={()=>{setEdit(m.id);setBaseline([...m.capabilities]);setEditCaps([...m.capabilities]);setSaveError(false)}}><Settings2 size={16}/>Modifier les permissions</button><button className="be-x" aria-label={'Révoquer '+m.name} disabled={busy||saving} onClick={async()=>{if(await confirm({title:'Révoquer '+m.name+' ?',description:'Ses accès d’administration et ses sessions MFA sont retirés immédiatement.',cancelLabel:'Annuler',confirmLabel:'Révoquer'}))void run({kind:'teamRevoke',roomId,membershipId:m.id})}}><Trash2 size={15}/></button></div>}
     {m.self&&<p className="am-help">Vos droits doivent être modifiés par un autre administrateur habilité.</p>}
-    {edit===m.id&&<div className="tm-edit"><h4>Permissions de {m.name}</h4><Caps value={editCaps} onChange={setEditCaps} myCaps={myCaps} busy={busy||saving||conflict}/>
+    {edit===m.id&&<div className="tm-edit"><h4>Permissions de {m.name||m.email}</h4><p className="tm-edit-summary" role="status">{editCaps.length} sur {Object.keys(CAP_LABELS).length} droits sélectionnés · {changed?'Modifications à enregistrer':'Droits identiques à la dernière version chargée'}</p><Caps value={editCaps} onChange={setEditCaps} myCaps={myCaps} busy={busy||saving||conflict}/>
      {conflict&&<p role="alert" className="tm-warning">Les droits ont changé. Annulez puis ouvrez de nouveau le formulaire.</p>}
      {saveError&&!conflict&&<p role="alert" className="tm-warning">Enregistrement non confirmé. Vos choix sont conservés.</p>}
-     <div className="am-row"><button className="dr-btn" disabled={busy||saving||conflict||!changed||!editCaps.length} onClick={()=>void saveMember()}>{saving?'Enregistrement…':'Enregistrer les permissions'}</button><button className="dr-btn ghost" disabled={saving||busy} onClick={()=>{setEdit(null);setSaveError(false)}}>Annuler</button></div>
+     <div className="tm-save-area">{busy||saving?<p className="tm-edit-summary" role="status">{saving?'Enregistrement en cours…':'Une autre action est en cours. Réessayez dès sa fin.'}</p>:!editCaps.length?<p className="tm-warning" role="status">Sélectionnez au moins un droit. Pour retirer entièrement l’accès, utilisez Révoquer.</p>:null}<div className="tm-save-actions"><button className="dr-btn" disabled={saveBlocked} onClick={()=>void saveMember()}><CheckCircle2 size={16}/>{saving?'Enregistrement…':'Enregistrer les permissions'}</button><button className="dr-btn ghost" disabled={saving||busy} onClick={()=>{setEdit(null);setSaveError(false)}}>Annuler</button></div></div>
     </div>}
    </li>)}</ul>{!filtered.length&&<p className="am-help">Aucun membre trouvé.</p>}
-   <h3 className="tm-sub"><Clock size={16}/>Invitations ({invites.length})</h3>{invites.length>0?<table className="am-table"><tbody>{invites.map(i=><tr key={i.id}><td><b>{i.email}</b><small>créée le {fmt(i.createdAt)} · expire le {fmt(i.expiresAt)}</small></td><td><span className={'am-badge '+(statusLabel[i.status]?.[1]??'')}>{statusLabel[i.status]?.[0]??i.status}</span></td><td>{i.status==='pending'&&<button className="be-x" aria-label="Annuler l’invitation" disabled={busy} onClick={()=>void run({kind:'teamRevokeInvite',roomId,inviteId:i.id})}><Trash2 size={14}/></button>}</td></tr>)}</tbody></table>:<p className="am-help">Aucune invitation administrative enregistrée.</p>}
+   <h3 className="tm-sub"><Clock size={16}/>Invitations ({invites.length})</h3>{invites.length>0?<div className="tm-invitations">{invites.map(i=><article key={i.id} className="tm-invitation"><div className="tm-invitation-copy"><b>{i.email}</b><small>Créée le {fmt(i.createdAt)} · expire le {fmt(i.expiresAt)}</small></div><div className="tm-invitation-actions"><span className={'am-badge '+(statusLabel[i.status]?.[1]??'')}>{statusLabel[i.status]?.[0]??i.status}</span>{i.status==='pending'&&<button className="be-x" aria-label="Annuler l’invitation" disabled={busy} onClick={()=>void run({kind:'teamRevokeInvite',roomId,inviteId:i.id})}><Trash2 size={14}/></button>}</div></article>)}</div>:<p className="am-help">Aucune invitation administrative enregistrée.</p>}
   </section>
  </div>
 }
 
-function Caps({value,onChange,myCaps,busy=false}:{value:string[];onChange:(v:string[])=>void;myCaps:string[];busy?:boolean}){return <div className="tm-caps">{Object.entries(CAP_LABELS).map(([k,[label,group]])=><label key={k} className={'am-target'+(value.includes(k)?' is-on':'')+(myCaps.includes(k)?'':' tm-off')} title={myCaps.includes(k)?undefined:'Vous ne pouvez pas déléguer un droit que vous n’avez pas'}><input type="checkbox" disabled={busy||!myCaps.includes(k)} checked={value.includes(k)} onChange={()=>onChange(value.includes(k)?value.filter(x=>x!==k):[...value,k])}/><span>{label}</span><small>{group}</small></label>)}</div>}
+function Caps({value,onChange,myCaps,busy=false}:{value:string[];onChange:(v:string[])=>void;myCaps:string[];busy?:boolean}){
+ const groups=[...new Set(Object.values(CAP_LABELS).map(([,group])=>group))]
+ return <div className="tm-caps">{groups.map(group=><fieldset className="tm-cap-group" key={group}><legend>{group}</legend>{Object.entries(CAP_LABELS).filter(([,labels])=>labels[1]===group).map(([k,[label]])=>{
+ const locked=!myCaps.includes(k)
+ return <label key={k} className={'am-target'+(value.includes(k)?' is-on':'')+(locked?' tm-off':'')}><input type="checkbox" disabled={busy||locked} checked={value.includes(k)} onChange={()=>onChange(value.includes(k)?value.filter(x=>x!==k):[...value,k])}/><span className="tm-cap-copy"><span>{label}</span>{locked&&<small><LockKeyhole size={12} aria-hidden="true"/>Droit non délégable · {value.includes(k)?'conservé':'non attribué'}</small>}</span></label>
+ })}</fieldset>)}</div>
+}
