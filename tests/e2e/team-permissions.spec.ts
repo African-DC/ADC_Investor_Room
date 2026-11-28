@@ -1,0 +1,26 @@
+import {test,expect} from '@playwright/test'
+test('edit an existing member on mobile and show confirmed permission without new invite',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.goto('/dev-preview?state=admin-team-edit#team')
+ const member=page.getByRole('listitem').filter({hasText:'Relecteur Démo'})
+ await member.getByRole('button',{name:'Modifier les permissions'}).click()
+ await member.getByRole('checkbox',{name:/Rédiger les pages/}).check()
+ await member.getByRole('button',{name:'Enregistrer les permissions'}).click()
+ await expect(member.getByText('Rédiger les pages',{exact:true})).toBeVisible()
+ await expect(member.getByRole('button',{name:'Modifier les permissions'})).toBeVisible()
+})
+test('failed change preserves the selected permissions',async({page})=>{
+ await page.goto('/dev-preview?state=admin-team-edit-fail#team')
+ const member=page.getByRole('listitem').filter({hasText:'Relecteur Démo'})
+ await member.getByRole('button',{name:'Modifier les permissions'}).click()
+ await member.getByRole('checkbox',{name:/Rédiger les pages/}).check()
+ await member.getByRole('button',{name:'Enregistrer les permissions'}).click()
+ await expect(member.getByRole('alert')).toContainText('Enregistrement non confirmé')
+ await expect(member.getByRole('checkbox',{name:/Rédiger les pages/})).toBeChecked()
+})
+test('manager cannot grant unheld rights',async({page})=>{
+ await page.goto('/dev-preview?state=admin-team-limited#team')
+ const member=page.getByRole('listitem').filter({hasText:'Relecteur Démo'})
+ await member.getByRole('button',{name:'Modifier les permissions'}).click()
+ await expect(member.getByRole('checkbox',{name:/Rédiger les pages/})).toBeDisabled()
+ await expect(member.getByRole('checkbox',{name:/Répondre aux questions/})).toBeChecked()
+})

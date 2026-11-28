@@ -29,7 +29,7 @@ export async function executeCommand(bridge:MutationTransport,data:AdminCommand)
    case 'roomStatus':await bridge.fetchAuthMutation(api.access.setRoomStatus,{roomId,status:data.status});break
    case 'manualReview':await bridge.fetchAuthMutation(api.documents.attestManualReview,{roomId,documentId:data.documentId as Id<'documents'>,sha256:data.sha256,verdict:data.verdict});break
    case 'teamInvite':return {ok:true,invite:await bridge.fetchAuthMutation(api.team.inviteWithReceipt,{roomId,email:data.email,capabilities:data.capabilities})}
-   case 'teamSetCaps':await bridge.fetchAuthMutation(api.team.setCapabilities,{roomId,membershipId:data.membershipId as Id<'stagingAdminMemberships'>,capabilities:data.capabilities});break
+   case 'teamSetCaps':return {ok:true,teamUpdated:await bridge.fetchAuthMutation(api.team.setCapabilities,{roomId,membershipId:data.membershipId as Id<'stagingAdminMemberships'>,capabilities:data.capabilities,expectedCapabilities:data.expectedCapabilities})}
    case 'teamRevoke':await bridge.fetchAuthMutation(api.team.revokeMember,{roomId,membershipId:data.membershipId as Id<'stagingAdminMemberships'>});break
    case 'teamRevokeInvite':await bridge.fetchAuthMutation(api.team.revokeInvite,{roomId,inviteId:data.inviteId as Id<'adminInvites'>});break
    case 'retryEmail':await bridge.fetchAuthMutation(api.outbox.retry,{roomId,id:data.emailId as Id<'emailOutbox'>});break
@@ -39,5 +39,5 @@ export async function executeCommand(bridge:MutationTransport,data:AdminCommand)
    case 'archive':await bridge.fetchAuthMutation(api.admin.archive,{roomId,sectionId:data.sectionId as Id<'sections'>});break
   }
   return {ok:true}
- }catch(error){const failure=safeAuthFailure(error);console.warn('[adc:admin] command failed',{command:data.kind,...failure});return {ok:false,reason:error instanceof Error&&error.message.includes('Room name already used')?'room-name-used':failure.kind,retryAfterSeconds:'retryAfterSeconds' in failure?failure.retryAfterSeconds:undefined}}
+ }catch(error){const failure=safeAuthFailure(error);console.warn('[adc:admin] command failed',{command:data.kind,...failure});return {ok:false,reason:error instanceof Error&&error.message.includes('Room name already used')?'room-name-used':error instanceof Error&&error.message.includes('Membership rights changed')?'team-conflict':error instanceof Error&&error.message.includes('Cannot delegate capabilities you do not hold')?'team-delegation':failure.kind,retryAfterSeconds:'retryAfterSeconds' in failure?failure.retryAfterSeconds:undefined}}
 }
