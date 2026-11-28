@@ -80,3 +80,27 @@ it('a verified invited account claims exact room rights and completes session-bo
  await expect(other.query(api.admin.sessionCheck,{roomId})).rejects.toThrow()
  expect((await actor.mutation(api.team.claim,{})).claimed).toBe(0)
 })
+
+it('authorized admin updates an existing member without re-invitation, preserves unrelated rights and rejects unauthorized changes',async()=>{
+ const {t,post,mails}=setup(),email='manager@example.com'
+ const roomId=await t.mutation(internal.stagingCms.createRoom,{name:'Fixture',organizationId:'fixture',operatorId:'ops'})
+ await t.mutation(internal.team.inviteInternal,{roomId,email,capabilities:['access:manage','content:edit'],operatorId:'ops'})
+ expect((await post('email-otp/send-verification-otp',{email,type:'sign-in'})).status).toBe(200)
+ const signed=await post('sign-in/email-otp',{email,otp:credentials(mails[0]).otp}),cookie=signed.headers.get('set-cookie')!.match(/(?:__Secure-)?better-auth\.session_token=[^;]+/)?.[0]
+ const sess=await (await t.fetch('/api/auth/get-session',{headers:{cookie:cookie!,origin:site}})).json() as {user:{id:string};session:{id:string}}
+ const actor=t.withIdentity({subject:sess.user.id,sessionId:sess.session.id});await actor.mutation(api.team.claim,{})
+ const enrollment=await actor.action(api.mfa.beginEnroll,{});expect((await actor.action(api.mfa.confirmEnroll,{code:await totpAt(enrollment!.secret,Date.now())})).ok).toBe(true)
+ const otherEmail='member@example.com';await t.mutation(internal.team.inviteInternal,{roomId,email:otherEmail,capabilities:['content:review'],operatorId:'ops'})
+ expect((await post('email-otp/send-verification-otp',{email:otherEmail,type:'sign-in'})).status).toBe(200)
+ const otherSigned=await post('sign-in/email-otp',{email:otherEmail,otp:credentials(mails[mails.length-1]).otp}),otherCookie=otherSigned.headers.get('set-cookie')!.match(/(?:__Secure-)?better-auth\.session_token=[^;]+/)?.[0]
+ const otherSess=await (await t.fetch('/api/auth/get-session',{headers:{cookie:otherCookie!,origin:site}})).json() as {user:{id:string};session:{id:string}}
+ const other=t.withIdentity({subject:otherSess.user.id,sessionId:otherSess.session.id});await other.mutation(api.team.claim,{})
+ const list=await actor.query(api.team.list,{roomId}),target=list.members.find(m=>!m.self)!,self=list.members.find(m=>m.self)!
+ const update=await actor.mutation(api.team.setCapabilities,{roomId,membershipId:target.id,capabilities:['content:review','content:edit'],expectedCapabilities:['content:review']})
+ expect(update.member.capabilities).toEqual(['content:review','content:edit'])
+ await expect(actor.mutation(api.team.setCapabilities,{roomId,membershipId:target.id,capabilities:['content:edit']})).rejects.toThrow('Cannot delegate')
+ await expect(actor.mutation(api.team.setCapabilities,{roomId,membershipId:target.id,capabilities:['content:review','content:edit','finance:edit']})).rejects.toThrow('Cannot delegate')
+ await expect(actor.mutation(api.team.setCapabilities,{roomId,membershipId:target.id,capabilities:['content:review'],expectedCapabilities:['content:review']})).rejects.toThrow('Membership rights changed')
+ await expect(actor.mutation(api.team.setCapabilities,{roomId,membershipId:self.id,capabilities:['access:manage']})).rejects.toThrow('Cannot change your own rights')
+ expect((await actor.query(api.team.list,{roomId})).members.find(m=>m.id===target.id)?.capabilities).toEqual(['content:review','content:edit'])
+})

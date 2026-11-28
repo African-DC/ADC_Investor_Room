@@ -26,7 +26,7 @@ export const adminCommand=z.discriminatedUnion('kind',[
  base.extend({kind:z.literal('roomUpdate'),name:z.string().trim().min(1).max(160),description:z.string().trim().max(1000)}),
  base.extend({kind:z.literal('revokeLink'),linkId:id}),
  base.extend({kind:z.literal('teamInvite'),email:z.string().email().max(254),capabilities:z.array(z.string().max(40)).min(1).max(12)}),
- base.extend({kind:z.literal('teamSetCaps'),membershipId:id,capabilities:z.array(z.string().max(40)).min(1).max(12)}),
+ base.extend({kind:z.literal('teamSetCaps'),membershipId:id,capabilities:z.array(z.string().max(40)).min(1).max(12),expectedCapabilities:z.array(z.string().max(40)).min(1).max(12).optional()}),
  base.extend({kind:z.literal('teamRevoke'),membershipId:id}),
  base.extend({kind:z.literal('teamRevokeInvite'),inviteId:id}),
  base.extend({kind:z.literal('retryEmail'),emailId:id}),

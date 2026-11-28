@@ -67,11 +67,29 @@ export async function readTeam(ctx:QueryCtx,a:{roomId:Id<'rooms'>},actor:Awaited
  return {members,invites}
 }
 export const list=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>{const actor=await admin(ctx,a.roomId,'access:manage');return readTeam(ctx,a,actor)}})
-export const setCapabilities=mutation({args:{roomId:v.id('rooms'),membershipId:v.id('stagingAdminMemberships'),capabilities:v.array(v.string())},handler:async(ctx,a)=>{
+/** Edit existing membership only. Unheld permissions may be preserved but never changed. */
+export const setCapabilities=mutation({args:{roomId:v.id('rooms'),membershipId:v.id('stagingAdminMemberships'),capabilities:v.array(v.string()),expectedCapabilities:v.optional(v.array(v.string()))},handler:async(ctx,a)=>{
  const {user,membership}=await admin(ctx,a.roomId,'access:manage');const m=await ctx.db.get(a.membershipId)
- if(!m||m.roomId!==a.roomId)throw new Error('Unavailable');if(m.authUserId===user._id)throw new Error('Cannot change your own rights')
- if(a.capabilities.some(c=>!membership.capabilities.includes(c as Cap)))throw new Error('Cannot delegate capabilities you do not hold')
- await ctx.db.patch(m._id,{capabilities:caps(a.capabilities)});await ctx.db.insert('auditLogs',{actorId:user._id,event:'team.capabilities_changed',resourceId:m._id,at:Date.now()});return {ok:true}
+ if(!m||m.roomId!==a.roomId||m.revokedAt!==undefined)throw Error('Unavailable')
+ if(m.authUserId===user._id)throw Error('Cannot change your own rights')
+ if(a.capabilities.some(c=>!(CAPS as readonly string[]).includes(c)))throw Error('Invalid capabilities')
+ const requested=caps(a.capabilities),prior=m.capabilities
+ const equal=(x:string[],y:string[])=>new Set(x).size===new Set(y).size&&x.every(c=>y.includes(c))
+ if(a.expectedCapabilities&&!equal(a.expectedCapabilities,prior))throw Error('Membership rights changed')
+ const changes=[...prior.filter(c=>!requested.includes(c)),...requested.filter(c=>!prior.includes(c))]
+ if(changes.some(c=>!membership.capabilities.includes(c)))throw Error('Cannot delegate capabilities you do not hold')
+ if(!changes.length)return {ok:true,member:{id:m._id,capabilities:prior},revokedInviteIds:[] as Id<'adminInvites'>[]}
+ // Cancel pending invitations for the same active member so old links cannot restore removed permissions.
+ const target=await authComponent.getAnyUserById(ctx,m.authUserId)
+ if(!target?.email)throw Error('Member identity unavailable')
+ const revokedInviteIds:Id<'adminInvites'>[]=[]
+ for(const inv of await activeInvites(ctx,target.email,Date.now()).collect()){
+  if(inv.roomId!==a.roomId)continue
+  await ctx.db.patch(inv._id,{revokedAt:Date.now()});revokedInviteIds.push(inv._id)
+  await ctx.db.insert('auditLogs',{actorId:user._id,event:'team.invite_revoked',resourceId:inv._id,at:Date.now()})
+ }
+ await ctx.db.patch(m._id,{capabilities:requested});await ctx.db.insert('auditLogs',{actorId:user._id,event:'team.capabilities_changed',resourceId:m._id,at:Date.now()})
+ return {ok:true,member:{id:m._id,capabilities:requested},revokedInviteIds}
 }})
 export const revokeMember=mutation({args:{roomId:v.id('rooms'),membershipId:v.id('stagingAdminMemberships')},handler:async(ctx,a)=>{
  const {user}=await admin(ctx,a.roomId,'access:manage');const m=await ctx.db.get(a.membershipId)
