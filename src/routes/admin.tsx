@@ -183,6 +183,7 @@ function SocketAdmin(props:ComponentProps<typeof AdminRoom>){
   return {identity,dashboard:{...props.initial.dashboard,...dashboard,...panels,metrics:panels.metrics??[],contacts:panels.contacts??[],questions:panels.questions??[]}}
  }
  return <AdminRoom {...props} verifySession={verifySession} subscribeSession={subscribeSession} reload={reload}
+   uploadImage={async file=>{if(!ready)return null;try{return await client.mutation(api.media.upload,{roomId,...file})}catch(error){console.warn('[adc:media] upload failed',safeAuthFailure(error));return null}}}
    renderEmails={panel=><LiveEmailLog {...panel}/>}
    renderCrm={panel=><LiveCrm {...panel}/>}
    renderAnalytics={id=><LiveAnalytics roomId={id}/>}

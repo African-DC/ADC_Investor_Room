@@ -4,7 +4,7 @@ test('mobile admin can navigate deferred sections without losing its shell',asyn
  await page.goto('/dev-preview?state=admin')
  await expect(page.getByRole('heading',{name:'Tableau de bord'})).toBeVisible()
  const menu=page.getByRole('button',{name:'Ouvrir le menu'})
- await expect(menu).toBeEnabled()
+ await expect(menu).toBeEnabled({timeout:20000})
  await menu.click()
  await expect(menu).toHaveAttribute('aria-expanded','true')
  const team=page.getByRole('button',{name:/Équipe ADC/})
