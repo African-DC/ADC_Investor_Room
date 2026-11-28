@@ -29,6 +29,8 @@ export async function authHandler(request:Request){
  const bridge=getAuthBridge()
  if(!bridge)return new Response('Service unavailable',{status:503,headers:{'Cache-Control':'no-store'}})
  const response=await bridge.handler(request)
+ const path=new URL(request.url).pathname
+ if(path==='/api/auth/sign-in/email-otp'||path==='/api/auth/email-otp/send-verification-otp'||path==='/api/auth/magic-link/verify')console.info('[adc:auth] outcome',{path,status:response.status,hasSetCookie:response.headers.has('set-cookie')})
  const headers=new Headers(response.headers)
  headers.set('Cache-Control','no-store')
  headers.set('Referrer-Policy','no-referrer')

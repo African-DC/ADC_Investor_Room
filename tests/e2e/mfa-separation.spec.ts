@@ -1,0 +1,15 @@
+import {test,expect} from '@playwright/test'
+test('Authenticator field does not request email OTP autofill and recovery is separate',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.goto('/dev-preview?state=mfa-verify')
+ const field=page.getByLabel('Code de l’application Authenticator')
+ await expect(field).toBeEnabled()
+ await expect(field).toHaveAttribute('autocomplete','off')
+ await expect(field).toHaveAttribute('name','adc-admin-totp')
+ await expect(page.getByText(/N’utilisez pas le code reçu par e-mail/)).toBeVisible()
+ await field.fill('123456');await page.getByRole('button',{name:'Vérifier',exact:true}).click()
+ await expect(page.getByRole('alert')).toContainText('Code invalide')
+ await expect(field).toHaveValue('')
+ await page.getByRole('button',{name:'Utiliser un code de secours'}).click()
+ await expect(page.getByLabel('Code de secours')).toHaveAttribute('autocomplete','off')
+ await expect(page.getByRole('button',{name:'Vérifier',exact:true})).toBeDisabled()
+})
