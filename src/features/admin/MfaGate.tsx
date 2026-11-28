@@ -26,7 +26,7 @@ export function MfaGate({status,begin,confirm,verify}:{status:Status;begin:()=>P
    const r=status.enrolled?await verify(code):await confirm(code)
    if(!r.ok){setProblem(r.reason??'invalid');if(r.lockedUntil)setLockUntil(r.lockedUntil);setError(true);setCode('');return}
    if(status.enrolled){location.replace(location.pathname+location.search);return}
-   if('recovery' in r&&r.recovery){setRecovery(r.recovery);return}
+   if('recovery' in r&&Array.isArray(r.recovery)&&r.recovery.every((item:unknown)=>typeof item==='string')){setRecovery(r.recovery);return}
    setProblem('temporary');setError(true)
   }catch{setProblem('temporary');setError(true)}finally{submitting.current=false;setBusy(false)}
  }
