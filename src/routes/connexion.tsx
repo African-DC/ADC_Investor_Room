@@ -8,15 +8,15 @@ import type { Lang } from '../features/onboarding/JourneyFrame'
 // Only these same-origin destinations may be requested after sign-in.
 const allowed=['/investor','/admin','/access','/invite'] as const
 type Next=typeof allowed[number]
-export const Route=createFileRoute('/connexion')({validateSearch:(s:Record<string,unknown>):{next:Next}=>({next:(allowed as readonly string[]).includes(String(s.next))?s.next as Next:'/investor'}),head:()=>({meta:[{title:'Connexion · ADC Investor Room'}]}),component:SignIn})
+export const Route=createFileRoute('/connexion')({validateSearch:(s:Record<string,unknown>):{next:Next;method?:'link'|'otp'}=>({next:(allowed as readonly string[]).includes(String(s.next))?s.next as Next:'/investor',method:s.method==='otp'||s.method==='link'?s.method:undefined}),head:()=>({meta:[{title:'Connexion · ADC Investor Room'}]}),component:SignIn})
 const copy={
  fr:{kicker:'ESPACE PRIVÉ',title:'Connexion.',admin:'Équipe ADC · accès réservé',lead:'Saisissez votre adresse e-mail : vous recevrez un lien de connexion sécurisé, valable 15 minutes. Aucun mot de passe.',email:'Adresse e-mail',send:'Recevoir mon lien',sending:'Envoi…',sentTitle:'Consultez votre boîte e-mail.',sent:'Si cette adresse est connue, un lien de connexion vient d’être envoyé à',hint:'Pensez à vérifier les courriers indésirables. Ouvrez le lien sur cet appareil.',error:'Envoi impossible pour le moment. Réessayez dans quelques instants.',invalid:'Saisissez une adresse e-mail valide.',new:'Première visite ? Découvrir ADC',again:'Utiliser une autre adresse'},
  en:{kicker:'PRIVATE SPACE',title:'Sign in.',admin:'ADC team · restricted access',lead:'Enter your email: you will receive a secure sign-in link, valid for 15 minutes. No password.',email:'Email address',send:'Send my link',sending:'Sending…',sentTitle:'Check your inbox.',sent:'If this address is known, a sign-in link has just been sent to',hint:'Check your spam folder. Open the link on this device.',error:'Unable to send right now. Please try again shortly.',invalid:'Enter a valid email address.',new:'First visit? Discover ADC',again:'Use another address'}
 } as const
 function SignIn(){
- const {next}=Route.useSearch()
+ const {next,method:preferredMethod}=Route.useSearch()
  const [lang,setLang]=useState<Lang>('fr'),t=copy[lang],fr=lang==='fr'
- const [email,setEmail]=useState(''),[otp,setOtp]=useState(''),[method,setMethod]=useState<'link'|'otp'>(next==='/invite'?'otp':'link'),[state,setState]=useState<'idle'|'sending'|'sent'|'error'|'invalid'>('idle'),[verifying,setVerifying]=useState(false),[codeError,setCodeError]=useState(false),[sentAt,setSentAt]=useState(0),[resendWait,setResendWait]=useState(false)
+ const [email,setEmail]=useState(''),[otp,setOtp]=useState(''),[method,setMethod]=useState<'link'|'otp'>(preferredMethod??(next==='/invite'?'otp':'link')),[state,setState]=useState<'idle'|'sending'|'sent'|'error'|'invalid'>('idle'),[verifying,setVerifying]=useState(false),[codeError,setCodeError]=useState(false),[sentAt,setSentAt]=useState(0),[resendWait,setResendWait]=useState(false)
  const [ready,setReady]=useState(false)
  useEffect(()=>setReady(true),[])
  const space=next==='/admin'?'admin':'investor'

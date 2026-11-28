@@ -8,13 +8,13 @@ import type { FunctionReference,FunctionArgs,FunctionReturnType } from 'convex/s
  * fetching a token per call multiplied auth requests (~10 per admin page load) and tripped the auth rate limit,
  * which surfaced as spurious "Unauthorized" / logouts while the user was active.
  */
-export function getAuthBridge(){
+export function getAuthBridge(onMissing?:(reason:'no-credentials'|'session-rejected')=>void){
  const convexUrl=process.env.VITE_CONVEX_URL
  const convexSiteUrl=process.env.VITE_CONVEX_SITE_URL
  if(process.env.ADC_AUTH_ENABLED!=='true'||!convexUrl||!convexSiteUrl)return null
  const base=convexBetterAuthReactStart({convexUrl,convexSiteUrl})
  let token:Promise<string|undefined>|null=null
- const getToken=()=>token??=requestConvexToken(convexSiteUrl,{cookie:getRequestHeader('cookie'),authorization:getRequestHeader('authorization')});
+ const getToken=()=>token??=requestConvexToken(convexSiteUrl,{cookie:getRequestHeader('cookie'),authorization:getRequestHeader('authorization')},fetch,onMissing);
  let http:Promise<ConvexHttpClient>|null=null
  const client=()=>http??=(async()=>{const t=await getToken();const c=new ConvexHttpClient(convexUrl,{fetch:convexFetch});if(t)c.setAuth(t);return c})()
  return {

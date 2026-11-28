@@ -16,3 +16,11 @@ it('classifies real Convex HTTP throttling and honors a bounded retry delay with
 it('does not misclassify a request id containing 429 as a rate limit',()=>{expect(safeAuthFailure(new Error('[Request ID: a429bc] Server Error'))).toEqual({kind:'backend-error'});expect(safeAuthFailure(new Error('HTTP 429 Too Many Requests'))).toEqual({kind:'rate-limit'})})
 
 it('honors Better Auth X-Retry-After and distinguishes the token exchange from Convex RPC',async()=>{const request=vi.fn<typeof fetch>().mockResolvedValue(new Response(null,{status:429,headers:{'x-retry-after':'47'}}));try{await requestConvexToken(site,credentials,request);throw Error('expected throttling')}catch(error){expect(safeAuthFailure(error)).toEqual({kind:'rate-limit',status:429,source:'auth-token',retryAfterSeconds:47})}expect(request).toHaveBeenCalledTimes(1)})
+
+it('distinguishes missing credentials from upstream 401 without leaking credentials',async()=>{
+ const observer=vi.fn(),request=vi.fn<typeof fetch>().mockResolvedValue(new Response(null,{status:401}))
+ expect(await requestConvexToken(site,{},request,observer)).toBeUndefined()
+ expect(request).not.toHaveBeenCalled();expect(observer).toHaveBeenLastCalledWith('no-credentials')
+ expect(await requestConvexToken(site,credentials,request,observer)).toBeUndefined()
+ expect(observer).toHaveBeenLastCalledWith('session-rejected');expect(request).toHaveBeenCalledTimes(1)
+})

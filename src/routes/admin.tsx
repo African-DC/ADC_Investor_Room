@@ -3,7 +3,7 @@ import { createServerFn } from '@tanstack/react-start'
 import { getRequestHeader,setResponseHeaders } from '@tanstack/react-start/server'
 import { z } from 'zod'
 import { getAuthBridge } from '../lib/auth-server'
-import { authClient } from '../lib/auth-client'
+import { AdminProblem } from '../features/admin/AdminProblem'
 import { safeAuthFailure } from '../lib/auth-token'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -17,8 +17,7 @@ import { getTechnicalSnapshot } from '../server/githubReporting'
 import {lazy} from 'react'
 import {DeferredPanel} from '../components/ui/DeferredPanel'
 const AdminRoom=lazy(()=>import('../features/admin/AdminRoom').then(m=>({default:m.AdminRoom})))
-import { JourneyFrame } from '../features/onboarding/JourneyFrame'
-import { useEffect,useState,useCallback } from 'react'
+import { useCallback } from 'react'
 const MfaGate=lazy(()=>import('../features/admin/MfaGate').then(m=>({default:m.MfaGate})))
 const LiveEmailLog=lazy(()=>import('../features/admin/LivePanels').then(m=>({default:m.LiveEmailLog})))
 const LiveCrm=lazy(()=>import('../features/admin/LivePanels').then(m=>({default:m.LiveCrm})))
@@ -30,7 +29,7 @@ const adminAllowed=()=>process.env.ADC_STAGING_ADMIN_UI==='true'
 const search=z.object({roomId:z.string().max(128).optional()})
 const load=createServerFn({method:'GET'}).validator(search).handler(async({data})=>{
  setResponseHeaders(new Headers(headers()))
- const bridge=getAuthBridge()
+ const bridge=getAuthBridge(reason=>console.info('[adc:admin] session missing',{reason}))
  if(!bridge||!adminAllowed())return null
  let stage='token'
  try{
@@ -147,14 +146,6 @@ const touch=createServerFn({method:'POST'}).handler(async()=>{
  const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())throw Error('Unavailable')
  return bridge.fetchAuthMutation(api.mfa.touch,{})
 })
-function AdminProblem({problem}:{problem:'signin'|'membership'|'unavailable'|'throttled'}){
- const [lang,setLang]=useState<'fr'|'en'>('fr'),fr=lang==='fr'
- const [remaining,setRemaining]=useState(problem==='throttled'?60:0),[switching,setSwitching]=useState(false),[switchError,setSwitchError]=useState(false)
- async function changeAccount(){setSwitching(true);setSwitchError(false);try{const r=await authClient.signOut();if(r.error)throw Error('sign out');location.replace('/connexion?next=%2Fadmin')}catch{setSwitchError(true);setSwitching(false)}}
- useEffect(()=>{if(problem!=='throttled')return;const until=Date.now()+60000;const timer=window.setInterval(()=>setRemaining(Math.max(0,Math.ceil((until-Date.now())/1000))),1000);return()=>window.clearInterval(timer)},[problem])
- const title=problem==='throttled'?(fr?'Vérification temporairement limitée.':'Verification temporarily limited.'):problem==='membership'?(fr?'Accès administrateur non attribué.':'Admin access not assigned.'):problem==='signin'?(fr?'Connexion requise.':'Sign-in required.'):(fr?'Connexion momentanément indisponible.':'Connection temporarily unavailable.')
- return <JourneyFrame space="admin" lang={lang} setLang={setLang} tone="alert"><h1>{title}</h1><p role="alert" className="frame-lead">{problem==='throttled'?(fr?'Le serveur limite temporairement les requêtes. Inutile de redemander un lien de connexion.':'The server is temporarily limiting requests. No need to request another sign-in link.'):problem==='membership'?(fr?'Vérifiez que votre invitation est active et correspond à votre adresse e-mail vérifiée. Contactez ADC si nécessaire.':'Check that your invitation is active and matches your verified email. Contact ADC if needed.'):problem==='signin'?(fr?'Connectez-vous par lien ou code e-mail, puis validez votre Authenticator.':'Sign in by email link or code, then verify your authenticator.'):(fr?'Impossible de vérifier votre accès pour le moment. Réessayez ; si le problème persiste, reconnectez-vous par e-mail.':'Your access could not be verified. Retry; if the problem persists, sign in by email again.')}</p><button className="primary journey-primary" disabled={remaining>0} onClick={()=>location.reload()}>{remaining>0?(fr?'Réessayer dans ':'Retry in ')+remaining+' s':fr?'Réessayer':'Retry'}</button>{problem==='signin'?<a className="secondary journey-link" href="/connexion?next=/admin">{fr?'Se connecter avec une adresse e-mail':'Sign in with an email address'}</a>:problem!=='throttled'&&<button className="secondary journey-link" disabled={switching} onClick={()=>void changeAccount()}>{fr?'Changer de compte':'Switch account'}</button>}{switchError&&<p role="alert">{fr?'Déconnexion impossible. Réessayez.':'Unable to sign out. Retry.'}</p>}</JourneyFrame>
-}
 export const Route=createFileRoute('/admin')({headers,validateSearch:search,beforeLoad:async({search})=>{
  const state=await load({data:search});if(!state)throw redirect({to:'/connexion',search:{next:'/admin'}});return {state}
 },component:Page})
