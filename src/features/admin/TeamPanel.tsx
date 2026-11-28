@@ -18,7 +18,7 @@ export function TeamPanel({roomId,members,invites,myCaps,busy,run}:{roomId:strin
  async function saveMember(){
   if(!selected||selected.self||selected.revoked||busy||saving||conflict||!changed||!editCaps.length)return
   setSaving(true);setSaveError(false);let confirmed=false
-  try{await run({kind:'teamSetCaps',roomId,membershipId:selected.id,capabilities:editCaps,expectedCapabilities:baseline},()=>{confirmed=true;setEdit(null)})}finally{setSaving(false);if(!confirmed)setSaveError(true)}
+  try{await run({kind:'teamSetCaps',roomId,membershipId:selected.id,capabilities:editCaps,expectedCapabilities:baseline},()=>{confirmed=true;setEdit(null)})}catch{/* Keep the form open on transport failure. */}finally{setSaving(false);if(!confirmed)setSaveError(true)}
  }
 
  const valid=/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim())&&caps.length>0&&caps.every(c=>myCaps.includes(c))
@@ -49,4 +49,4 @@ export function TeamPanel({roomId,members,invites,myCaps,busy,run}:{roomId:strin
  </div>
 }
 
-function Caps({value,onChange,myCaps,busy=false}:{value:string[];onChange:(v:string[])=>void;myCaps:string[];busy?:boolean}){return =><div className="tm-caps">{Object.entries(CAP_LABELS).map(([k,[label,group]])=><label key={k} className={'am-target'+(value.includes(k)?' is-on':'')+(myCaps.includes(k)?'':' tm-off')} title={myCaps.includes(k)?undefined:'Vous ne pouvez pas déléguer un droit que vous n’avez pas'}><input type="checkbox" disabled={busy||!myCaps.includes(k)} checked={value.includes(k)} onChange={()=>onChange(value.includes(k)?value.filter(x=>x!==k):[...value,k])}/><span>{label}</span><small>{group}</small></label>)}</div>}
+function Caps({value,onChange,myCaps,busy=false}:{value:string[];onChange:(v:string[])=>void;myCaps:string[];busy?:boolean}){return <div className="tm-caps">{Object.entries(CAP_LABELS).map(([k,[label,group]])=><label key={k} className={'am-target'+(value.includes(k)?' is-on':'')+(myCaps.includes(k)?'':' tm-off')} title={myCaps.includes(k)?undefined:'Vous ne pouvez pas déléguer un droit que vous n’avez pas'}><input type="checkbox" disabled={busy||!myCaps.includes(k)} checked={value.includes(k)} onChange={()=>onChange(value.includes(k)?value.filter(x=>x!==k):[...value,k])}/><span>{label}</span><small>{group}</small></label>)}</div>}
