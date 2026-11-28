@@ -100,15 +100,22 @@ const mfaBegin=createServerFn({method:'POST'}).handler(async()=>{
  const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())return null
  try{return await bridge.fetchAuthAction(api.mfa.beginEnroll,{})}catch{return null}
 })
+// No credentials or codes in diagnostics.
+const mfaFailure=async(bridge:NonNullable<ReturnType<typeof getAuthBridge>>,stage:string)=>{
+ const status=await bridge.fetchAuthQuery(api.mfa.status,{})
+ const reason=!status?'session' as const:status.lockedUntil&&status.lockedUntil>Date.now()?'locked' as const:'invalid' as const
+ console.info('[adc:mfa] verification not completed',{stage,reason})
+ return {ok:false,reason,lockedUntil:status?.lockedUntil??null}
+}
 const mfaConfirm=createServerFn({method:'POST'}).validator(mfaCode).handler(async({data})=>{
  setResponseHeaders(new Headers(headers()))
- const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())return {ok:false}
- try{return await bridge.fetchAuthAction(api.mfa.confirmEnroll,{code:data.code})}catch{return {ok:false}}
+ const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())return {ok:false,reason:'temporary' as const}
+ try{if(!await bridge.getToken())return {ok:false,reason:'session' as const};const result=await bridge.fetchAuthAction(api.mfa.confirmEnroll,{code:data.code});if(result.ok)return result;return await mfaFailure(bridge,'enroll')}catch(error){console.warn('[adc:mfa] enrollment failed',safeAuthFailure(error));return {ok:false,reason:'temporary' as const}}
 })
 const mfaVerify=createServerFn({method:'POST'}).validator(mfaCode).handler(async({data})=>{
  setResponseHeaders(new Headers(headers()))
- const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())return {ok:false}
- try{return await bridge.fetchAuthAction(api.mfa.verify,{code:data.code})}catch{return {ok:false}}
+ const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())return {ok:false,reason:'temporary' as const}
+ try{if(!await bridge.getToken())return {ok:false,reason:'session' as const};const result=await bridge.fetchAuthAction(api.mfa.verify,{code:data.code});if(result.ok){console.info('[adc:mfa] verification succeeded');return result}return await mfaFailure(bridge,'verify')}catch(error){console.warn('[adc:mfa] verification failed',safeAuthFailure(error));return {ok:false,reason:'temporary' as const}}
 })
 const linkInput=z.object({roomId:z.string().max(128),label:z.string().trim().min(1).max(120),targets:z.array(z.object({capability:z.enum(['room:read','section:read','document:read','document:download']),resourceId:z.string().max(128).optional()})).min(1).max(50),email:z.string().email().max(254).optional(),startsAt:z.number().finite(),expiresAt:z.number().finite(),grantUntil:z.number().finite().optional(),maxUses:z.number().int().min(1).max(500)})
 const createLink=createServerFn({method:'POST'}).validator(linkInput).handler(async({data})=>{
