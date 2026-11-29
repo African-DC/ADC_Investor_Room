@@ -18,7 +18,7 @@ const fmt=(n:number)=>new Intl.DateTimeFormat('fr',{dateStyle:'medium'}).format(
 function state(g:Grant,now:number){if(g.revokedAt)return 'revoked';if(g.expiresAt&&g.expiresAt<=now)return 'expired';if(g.startsAt&&g.startsAt>now)return 'scheduled';return g.effect==='deny'?'denied':'active'}
 const stateLabel:Record<string,string>={active:'Actif',denied:'Refusé',scheduled:'Programmé',expired:'Expiré',revoked:'Révoqué'}
 export function AccessManager({reload,roomId,roomStatus,canPublishRoom,applicants,sections,documents,groups,links,busy,run,createLink}:{reload:()=>Promise<void>;roomId:string;roomStatus:string;canPublishRoom:boolean;applicants:Applicant[];sections:Item[];documents:Item[];groups:Group[];links:LinkRow[];busy:boolean;run:(c:AdminCommand)=>Promise<void>;createLink:(d:{label:string;targets:Target[];email?:string;startsAt:number;expiresAt:number;grantUntil?:number;maxUses:number})=>Promise<{url:string;link?:LinkRow}|null>}){
- const [tab,setTab]=useState<'people'|'groups'|'links'>('links'),now=Date.now()
+ const [tab,setTab]=useState<'people'|'groups'|'links'>('people'),now=Date.now()
  const [selected,setSelected]=useState<string[]>([]),[targets,setTargets]=useState<Target[]>([{capability:'room:read'}]),[effect,setEffect]=useState<'allow'|'deny'>('allow'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[q,setQ]=useState('')
  const label=(t:Target)=>t.capability==='room:read'?'Entrée dans la salle':t.capability==='section:read'?(sections.find(s=>s.id===t.resourceId)?.title??'Rubrique'):(documents.find(d=>d.id===t.resourceId)?.title??'Document')+(t.capability==='document:download'?' · téléchargement':'')
  const filtered=applicants.filter(a=>[a.name,a.email,a.organization].some(x=>x.toLowerCase().includes(q.toLowerCase())))
