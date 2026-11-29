@@ -12,7 +12,7 @@ import { admin } from './admin'
 import { transactionalEmail,unifiedLoginEmail } from './lib/emailTemplate'
 import {emailChallengeLink} from '../src/features/access/emailChallenge'
 const BACKOFF=[60_000,300_000,1_800_000,7_200_000,21_600_000],MAX_ATTEMPTS=BACKOFF.length+1
-type Kind='request_received'|'new_request'|'access_granted'|'document_published'|'qa_answer'|'admin_invite'
+type Kind='request_received'|'new_request'|'access_granted'|'document_published'|'qa_answer'|'admin_invite'|'investor_invite'
 const site=()=>process.env.SITE_URL??'https://dataroom.africandigitconsulting.com'
 function render(kind:Kind,vars:Record<string,string>){
  switch(kind){
@@ -21,15 +21,16 @@ function render(kind:Kind,vars:Record<string,string>){
   case 'access_granted':return {subject:'ADC Investor Room — Votre accès est ouvert',...transactionalEmail(site(),{kicker:'ESPACE PRIVÉ · INVESTISSEURS',title:'Votre accès est ouvert.',lead:`Bonjour ${vars.name}, African Digit Consulting vous a ouvert l’accès à « ${vars.room} »${vars.until?' jusqu’au '+vars.until:''}.`,cta:{label:'Entrer dans la Data Room',path:'/connexion?next=%2Finvestor'},en:'Your access to the ADC data room is now open.'})}
   case 'document_published':return {subject:'Nouveau document disponible — '+vars.title,...transactionalEmail(site(),{kicker:'ESPACE PRIVÉ · INVESTISSEURS',title:'Un nouveau document vous attend.',lead:`« ${vars.title} » a été ajouté à « ${vars.room} » et vous est accessible.`,cta:{label:'Consulter le document',path:'/connexion?next=%2Finvestor'},en:'A new document is available to you in the ADC data room.'})}
   case 'qa_answer':return {subject:'ADC a répondu à votre question',...transactionalEmail(site(),{kicker:'QUESTIONS & RÉPONSES',title:'Vous avez une réponse.',lead:`L’équipe ADC a répondu à votre question « ${vars.subject} ». Pour des raisons de confidentialité, la réponse est consultable uniquement dans la Data Room.`,cta:{label:'Lire la réponse',path:'/connexion?next=%2Finvestor'},en:'ADC answered your question. Read it securely in the data room.'})}
+  case 'investor_invite':return {subject:'Invitation privée — ADC Investor Room',...transactionalEmail(site(),{kicker:'INVITATION · INVESTISSEURS',title:'Votre invitation est prête.',lead:'African Digit Consulting vous invite dans une salle privée. Le lien personnel sera généré lors de l’envoi.',note:'Ne transmettez pas cette invitation.'})}
   case 'admin_invite':return {subject:'Invitation — Administration de la Data Room ADC',...transactionalEmail(site(),{kicker:'ADMINISTRATION ADC',title:'Vous êtes invité à administrer la Data Room.',lead:`Connectez-vous avec cette adresse (${vars.email}) avant le ${vars.expires}. Une double authentification vous sera demandée à la première connexion.`,cta:{label:'Accepter l’invitation',path:'/connexion?next=%2Fadmin'},note:'Si vous n’attendiez pas cette invitation, ignorez cet e-mail.'})}
  }
 }
 /** Enqueue once per key. Safe to call from any mutation. */
-export async function enqueue(ctx:MutationCtx,o:{key:string;kind:Kind;to:string;roomId?:Id<'rooms'>;vars:Record<string,string>}){
+export async function enqueue(ctx:MutationCtx,o:{key:string;kind:Kind;to:string;roomId?:Id<'rooms'>;vars:Record<string,string>;inviteToken?:string}){
  const to=o.to.trim().toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(to))return null
  if(await ctx.db.query('emailOutbox').withIndex('by_key',q=>q.eq('key',o.key)).first())return null
  const r=render(o.kind,o.vars),now=Date.now()
- const id=await ctx.db.insert('emailOutbox',{key:o.key,roomId:o.roomId,kind:o.kind,to,subject:r.subject,html:r.html,text:r.text,status:'pending',attempts:0,nextAttemptAt:now,createdAt:now})
+ const id=await ctx.db.insert('emailOutbox',{key:o.key,roomId:o.roomId,kind:o.kind,inviteToken:o.inviteToken,to,subject:r.subject,html:r.html,text:r.text,status:'pending',attempts:0,nextAttemptAt:now,createdAt:now})
  await ctx.scheduler.runAfter(0,internal.outbox.deliver,{id});return id
 }
 export async function emailOf(ctx:MutationCtx,authUserId:string){const u=await authComponent.getAnyUserById(ctx,authUserId).catch(()=>null);return u?{email:u.email,name:u.name}:null}
@@ -40,14 +41,21 @@ export async function adminRecipients(ctx:MutationCtx,roomId:Id<'rooms'>){
 }
 export const claim=internalMutation({args:{id:v.id('emailOutbox')},handler:async(ctx,a)=>{
  const row=await ctx.db.get(a.id);if(!row||row.status!=='pending'||row.nextAttemptAt>Date.now()+1000)return null
- await ctx.db.patch(row._id,{status:'sending',attempts:row.attempts+1,nextAttemptAt:Date.now()});return {key:row.key,to:row.to,kind:row.kind,subject:row.subject,html:row.html,text:row.text,attempts:row.attempts+1}
+ await ctx.db.patch(row._id,{status:'sending',attempts:row.attempts+1,nextAttemptAt:Date.now()});return {key:row.key,to:row.to,kind:row.kind,subject:row.subject,html:row.html,text:row.text,attempts:row.attempts+1,inviteToken:row.inviteToken}
 }})
 export const settle=internalMutation({args:{id:v.id('emailOutbox'),ok:v.boolean(),providerId:v.optional(v.string()),error:v.optional(v.string()),retryable:v.boolean(),attempt:v.optional(v.number())},handler:async(ctx,a)=>{
  const row=await ctx.db.get(a.id);if(!row||row.status!=='sending'||(a.attempt!==undefined&&a.attempt!==row.attempts))return
- if(a.ok){await ctx.db.patch(row._id,{status:'sent',sentAt:Date.now(),providerId:a.providerId,lastError:undefined});return}
+ if(a.ok){await ctx.db.patch(row._id,{status:'sent',sentAt:Date.now(),providerId:a.providerId,lastError:undefined,inviteToken:undefined});return}
  const again=a.retryable&&row.attempts<MAX_ATTEMPTS,delay=BACKOFF[Math.min(row.attempts-1,BACKOFF.length-1)]!
- await ctx.db.patch(row._id,{status:again?'pending':'failed',lastError:(a.error??'Erreur inconnue').slice(0,300),nextAttemptAt:Date.now()+delay})
+ await ctx.db.patch(row._id,{status:again?'pending':'failed',inviteToken:again?row.inviteToken:undefined,lastError:(a.error??'Erreur inconnue').slice(0,300),nextAttemptAt:Date.now()+delay})
  if(again)await ctx.scheduler.runAfter(delay,internal.outbox.deliver,{id:row._id})
+}})
+export const investorInvitationForDelivery=internalQuery({args:{key:v.string(),to:v.string()},handler:async(ctx,a)=>{
+ if(!a.key.startsWith('investor_invite:'))return null
+ const id=ctx.db.normalizeId('accessLinks',a.key.slice('investor_invite:'.length)),link=id?await ctx.db.get(id):null
+ if(!link||link.email!==a.to||link.revokedAt!==undefined||link.expiresAt<=Date.now()||link.uses>=link.maxUses)return null
+ const room=await ctx.db.get(link.roomId);if(!room||room.status==='archived')return null
+ return {room:room.name,until:new Intl.DateTimeFormat('fr-FR',{dateStyle:'long',timeZone:'UTC'}).format(link.expiresAt)}
 }})
 export const invitationForDelivery=internalQuery({args:{key:v.string(),to:v.string()},handler:async(ctx,a)=>{
  if(!a.key.startsWith('admin_invite:'))return null
@@ -62,6 +70,11 @@ export const deliver=internalAction({args:{id:v.id('emailOutbox')},handler:async
  if(!key||!from){await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Service e-mail non configuré',retryable:true});return}
  try{
   let content={subject:job.subject,html:job.html,text:job.text},deliveryKey=job.key
+  if(job.kind==='investor_invite'){
+   const details=await ctx.runQuery(internal.outbox.investorInvitationForDelivery,{key:job.key,to:job.to})
+   if(!details||!job.inviteToken){await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Invitation inactive',retryable:false});return}
+   content={subject:'Invitation privée — ADC Investor Room',...transactionalEmail(site(),{kicker:'INVITATION · INVESTISSEURS',title:'Votre invitation privée.',lead:'African Digit Consulting vous invite à consulter « '+details.room+' ». Connectez-vous avec la même adresse e-mail. Votre lien expire le '+details.until+'.',cta:{label:'Accepter l’invitation',path:'/invite#'+job.inviteToken},note:'Lien personnel, réservé à votre adresse. Ne le transférez pas.'})}
+  }
   if(job.kind==='admin_invite'&&job.key.startsWith('admin_invite:')){
    const invite=await ctx.runQuery(internal.outbox.invitationForDelivery,{key:job.key,to:job.to})
    if(!invite){await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Invitation inactive',retryable:false});return}
