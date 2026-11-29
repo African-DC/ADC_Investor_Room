@@ -13,3 +13,11 @@ test('room entry is not presented as all sections',async({page})=>{
  await page.getByRole('tab',{name:/Liens temporaires/}).click()
  await expect(page.getByText('Entrée dans la salle (sélectionner aussi les rubriques ou documents)',{exact:true})).toBeVisible()
 })
+
+test('admin preview isolates investor invitations without hiding link management',async({page})=>{
+ await page.goto('/dev-preview?state=admin#access')
+ await expect(page.getByRole('tab',{name:/Liens temporaires/})).toBeVisible()
+ await expect(page.getByRole('heading',{name:'Inviter un investisseur par e-mail'})).toHaveCount(0)
+ await page.getByRole('tab',{name:/Liens temporaires/}).click()
+ await expect(page.getByLabel('Nom du lien')).toBeVisible()
+})

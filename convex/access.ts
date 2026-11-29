@@ -90,6 +90,27 @@ export const createLink=action({args:{roomId:v.id('rooms'),label:v.string(),targ
  const bytes=crypto.getRandomValues(new Uint8Array(32)),token=btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
  const id=await ctx.runMutation(internal.access.storeLink,{...a,tokenHash:await sha256Hex(token)});return {token,id}
 }})
+
+export const inviteInvestor=action({args:{roomId:v.id('rooms'),label:v.string(),email:v.string(),targets:v.array(target),startsAt:v.number(),expiresAt:v.number(),grantUntil:v.number()},returns:v.union(v.null(),v.object({id:v.id('accessLinks'),emailQueued:v.boolean()})),handler:async(ctx,a):Promise<{id:Id<'accessLinks'>;emailQueued:boolean}>=>{
+ const bytes=crypto.getRandomValues(new Uint8Array(32)),token=btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
+ const id:Id<'accessLinks'>=await ctx.runMutation(internal.access.storeInvestorInvite,{...a,tokenHash:await sha256Hex(token),token})
+ return {id,emailQueued:true}
+}})
+export const storeInvestorInvite=internalMutation({args:{roomId:v.id('rooms'),label:v.string(),email:v.string(),targets:v.array(target),startsAt:v.number(),expiresAt:v.number(),grantUntil:v.number(),tokenHash:v.string(),token:v.string()},handler:async(ctx,a)=>{
+ const {user}=await admin(ctx,a.roomId,'access:manage'),now=Date.now(),room=await ctx.db.get(a.roomId)
+ if(!room||room.status==='archived')throw Error('Room unavailable')
+ const email=a.email.trim().toLowerCase()
+ if(!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)||email.length>254)throw Error('Invalid email')
+ if(a.expiresAt<=now||a.expiresAt<=a.startsAt||a.expiresAt-a.startsAt>365*86400000||a.grantUntil<=now||a.grantUntil>now+365*86400000)throw Error('Invalid dates')
+ if(!/^[a-f0-9]{64}$/.test(a.tokenHash)||!/^[A-Za-z0-9_-]{40,60}$/.test(a.token)||await sha256Hex(a.token)!==a.tokenHash)throw Error('Invalid token')
+ await checkTargets(ctx,a.roomId,a.targets)
+ if(!a.targets.some(t=>t.capability==='room:read'))throw Error('Room entry required')
+ const id=await ctx.db.insert('accessLinks',{roomId:a.roomId,tokenHash:a.tokenHash,label:clean(a.label,120),targets:a.targets,email,startsAt:a.startsAt,expiresAt:a.expiresAt,grantUntil:a.grantUntil,maxUses:1,uses:0,createdBy:user._id,createdAt:now})
+ const queued=await enqueue(ctx,{key:'investor_invite:'+id,kind:'investor_invite',to:email,roomId:a.roomId,inviteToken:a.token,vars:{room:room.name}})
+ if(!queued)throw Error('Email unavailable')
+ await ctx.db.insert('auditLogs',{actorId:user._id,event:'investor.invite_created',resourceId:id,at:now})
+ return id
+}})
 export const revokeLink=mutation({args:{roomId:v.id('rooms'),linkId:v.id('accessLinks')},handler:async(ctx,a)=>{
  const {user}=await admin(ctx,a.roomId,'access:manage');const l=await ctx.db.get(a.linkId);if(!l||l.roomId!==a.roomId)throw new Error('Unavailable')
  const now=Date.now();if(!l.revokedAt)await ctx.db.patch(l._id,{revokedAt:now})
