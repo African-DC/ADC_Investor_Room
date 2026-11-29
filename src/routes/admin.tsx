@@ -44,8 +44,10 @@ const load=createServerFn({method:'GET'}).validator(search).handler(async({data}
   if(result.kind==='mfa')return {mfa:result.mfa} as const
   if(result.kind!=='ready')return {problem:'membership' as const}
   const {identity,dashboard,panels:{metrics,contacts,questions,analytics,access,team,emails,nda}}=result
-  const technicalTargets=dashboard.capabilities.includes('technical:read')&&process.env.ADC_GITHUB_REPORTING_ENABLED==='true'?targetsFor(process.env.ADC_GITHUB_TARGETS,dashboard.room.id).map(t=>({key:t.key,label:t.label})):[]
-  return {identity,dashboard:{...dashboard,metrics:metrics??[],contacts:contacts??[],questions:questions??[],analytics,access,team,emails,nda,technicalTargets,uploadEnabled:process.env.ADC_UPLOAD_ENABLED==='true',manualScan:process.env.ADC_MANUAL_SCAN_ALLOWED==='true'}}
+  const technicalRead=dashboard.capabilities.includes('technical:read')
+  const technicalTargets=technicalRead?targetsFor(process.env.ADC_GITHUB_TARGETS,dashboard.room.id):[]
+  const technicalConfig=technicalRead?{enabled:process.env.ADC_GITHUB_REPORTING_ENABLED==='true',tokenPresent:!!process.env.ADC_GITHUB_READ_TOKEN}:undefined
+  return {identity,dashboard:{...dashboard,metrics:metrics??[],contacts:contacts??[],questions:questions??[],analytics,access,team,emails,nda,technicalTargets,technicalConfig,uploadEnabled:process.env.ADC_UPLOAD_ENABLED==='true',manualScan:process.env.ADC_MANUAL_SCAN_ALLOWED==='true'}}
  }catch(error){
   const failure=safeAuthFailure(error)
   console.warn('[adc:admin] load failed',{stage,...failure})
