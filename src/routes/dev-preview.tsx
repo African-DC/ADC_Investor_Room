@@ -6,6 +6,8 @@ import { InvestorRoom } from '../features/portal/InvestorRoom'
 import { MfaGate } from '../features/admin/MfaGate'
 import { AdminProblem } from '../features/admin/AdminProblem'
 import { PageEditor } from '../features/blocks/PageEditor'
+import type { EditorSection } from '../features/blocks/PageEditor'
+import type { AdminCommand } from '../features/admin/contracts'
 import { AccessManager } from '../features/admin/AccessManager'
 import { AdminRoom } from '../features/admin/AdminRoom'
 import type { Block } from '../features/blocks/schema'
@@ -48,6 +50,7 @@ function Preview(){
  const {state}=Route.useSearch()
  const [data]=useState<Overview>(()=>state==='nda'?{...base,nda:{version:'NDA-2026-01',textFr:'Texte d’accord de confidentialité fictif pour la démonstration.\n\n'.repeat(8),textEn:'Demo NDA text.'}}:state==='noroom'?{...base,room:null,rooms:[],sections:[],documents:[]}:state==='empty'?{...base,sections:[],documents:[]}:base)
  const ok=async()=>({ok:true})
+ if(state==='editor-workflow')return <EditorialFixture/>
  if(state==='live-convex-lifecycle')return <LifecycleFixture/>
  if(state==='admin-signin-required')return <AdminProblem problem="signin"/>
  if(state==='real'&&localData)return <InvestorRoom initial={{...base,name:'Investisseur Test',rooms:[{id:'r1',name:'Data Room ADC'}],room:{id:'r1',name:'Data Room ADC'},sections:localData,documents:[{id:'d1',titleFr:'Contrat attestant de la création de KLASSCI par ADC',titleEn:'KLASSCI creation agreement',category:'legal',version:1,sizeBytes:845000,download:false},{id:'d2',titleFr:'Statuts d’African Digit Consulting',titleEn:'Articles of association',category:'legal',version:2,sizeBytes:1320000,download:true},{id:'d3',titleFr:'Plan d’utilisation des fonds',titleEn:'Use of funds',category:'investment',version:1,sizeBytes:410000,download:true}]}} refresh={async()=>null} acceptNda={ok} questionRead={async()=>null} questionSend={ok} engagement={ok} intelligence={async()=>({status:'empty'} as never)}/>
@@ -68,4 +71,22 @@ function LifecycleProbe(){
 function LifecycleFixture(){
  const [mounted,setMounted]=useState(true),[generation,setGeneration]=useState(0)
  return <main><button onClick={()=>setMounted(v=>!v)}>{mounted?'Démonter':'Remonter'}</button><button onClick={()=>setGeneration(v=>v+1)}>Changer de salle</button><StrictMode>{mounted&&<LiveConvex key={generation} url="https://fixture.convex.cloud"><LifecycleProbe/></LiveConvex>}</StrictMode></main>
+}
+
+// Synthetic editorial transport fixture. Does not connect to real Convex or publish real content.
+function EditorialFixture(){
+ const [reviewer,setReviewer]=useState(false),[sections,setSections]=useState<EditorSection[]>([])
+ async function run(c:AdminCommand,onSuccess?:()=>void){
+  if(c.kind==='draft'&&!reviewer){
+   setSections(old=>{const existing=old.find(s=>s.slug===c.slug),number=(existing?.latest?.number??0)+1;const next:EditorSection={id:existing?.id??'section-'+c.slug,slug:c.slug,category:c.category,order:c.order,published:existing?.published??false,latest:{id:c.slug+'-v'+number,number,state:'draft',titleFr:c.titleFr,titleEn:c.titleEn,bodyFr:c.bodyFr,bodyEn:c.bodyEn,blocksFr:c.blocksFr,blocksEn:c.blocksEn,source:c.source,own:true}};return [...old.filter(s=>s.id!==next.id),next]})
+  }else if(c.kind==='transition'){
+   const target=sections.find(s=>s.latest?.id===c.versionId)
+   if(!target?.latest||(c.action==='submit'?(reviewer||target.latest.state!=='draft'):(!reviewer||target.latest.state!=='review')))return
+   setSections(old=>old.map(s=>s.id===target.id&&s.latest?{...s,published:c.action==='publish'||s.published,latest:{...s.latest,state:c.action==='publish'?'published':'review'}}:s))
+  }else if(c.kind==='archive'&&reviewer){
+   setSections(old=>old.map(s=>s.id===c.sectionId&&s.latest?{...s,published:false,latest:{...s.latest,state:'archived'}}:s))
+  }else return
+  onSuccess?.()
+ }
+ return <main style={{padding:16,minHeight:'100vh'}}><button type="button" onClick={()=>setReviewer(v=>!v)}>{reviewer?'Passer en auteur':'Passer en relecteur'}</button><PageEditor roomId="fixture-room" sections={sections.map(s=>({...s,latest:s.latest?{...s.latest,own:!reviewer}:null}))} documents={[]} canEdit={!reviewer} canReview busy={false} run={run} uploadImage={async()=>null}/></main>
 }
