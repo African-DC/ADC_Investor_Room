@@ -6,6 +6,7 @@ import { InvestorRoom } from '../features/portal/InvestorRoom'
 import { MfaGate } from '../features/admin/MfaGate'
 import { AdminProblem } from '../features/admin/AdminProblem'
 import { PageEditor } from '../features/blocks/PageEditor'
+import { OverlayHost } from '@ui-sdk/react/overlays'
 import type { EditorSection } from '../features/blocks/PageEditor'
 import type { AdminCommand } from '../features/admin/contracts'
 import { AccessManager } from '../features/admin/AccessManager'
@@ -88,5 +89,5 @@ function EditorialFixture(){
   }else return
   onSuccess?.()
  }
- return <main style={{padding:16,minHeight:'100vh'}}><button type="button" onClick={()=>setReviewer(v=>!v)}>{reviewer?'Passer en auteur':'Passer en relecteur'}</button><PageEditor roomId="fixture-room" sections={sections.map(s=>({...s,latest:s.latest?{...s.latest,own:!reviewer}:null}))} documents={[]} canEdit={!reviewer} canReview busy={false} run={run} uploadImage={async()=>null}/></main>
+ return <main style={{padding:16,minHeight:'100vh'}}><button type="button" onClick={()=>setReviewer(v=>!v)}>{reviewer?'Passer en auteur':'Passer en relecteur'}</button><PageEditor roomId="fixture-room" sections={sections.map(s=>({...s,latest:s.latest?{...s.latest,own:!reviewer}:null}))} documents={[]} canEdit={!reviewer} canReview busy={false} run={run} uploadImage={async()=>null}/><OverlayHost/></main>
 }
