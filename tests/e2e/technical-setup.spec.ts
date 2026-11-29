@@ -1,0 +1,15 @@
+import {test,expect} from '@playwright/test'
+test('configuration assistant prepares room-scoped repository mapping',async({page})=>{
+ test.setTimeout(90000)
+ await page.setViewportSize({width:390,height:844})
+ await page.goto('/dev-preview?state=admin#technical')
+ await expect(page.getByRole('heading',{name:'Reporting technique GitHub'})).toBeVisible({timeout:30000})
+ await page.getByRole('button',{name:'Configurer GitHub'}).click()
+ await page.getByRole('textbox',{name:'Nom du produit'}).fill('Produit fictif')
+ await page.getByRole('textbox',{name:'Dépôt GitHub'}).fill('https://github.com/example/demo')
+ await page.getByRole('button',{name:'Ajouter à la configuration'}).click()
+ const json=await page.getByRole('textbox',{name:'Configuration JSON de cette salle'}).inputValue()
+ expect(JSON.parse(json)).toEqual({r1:[{key:'produit-fictif',label:'Produit fictif',repo:'example/demo',order:100}]})
+ await expect(page.getByRole('button',{name:'Récupérer les métadonnées'})).toBeDisabled()
+ await expect.poll(()=>page.locator('.tech-workspace').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true)
+})
