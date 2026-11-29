@@ -25,7 +25,7 @@ export function DocumentsPanel({roomId,documents,canEdit,canReview,uploadEnabled
      {canReview&&doc.status==='published'&&<button className="dr-btn ghost danger" disabled={busy} onClick={()=>void act(doc,'archive')}><Archive size={15}/>Archiver</button>}</div>
    </li>})}</ul>:<div className="adm-zero"><FileText size={26}/><p>Aucun document pour l’instant.</p></div>}
    <p className="am-help">Chaque PDF est vérifié (format, taille, empreinte SHA-256) puis doit être vérifié avant publication :  {manualScan?'en recette, par l’attestation manuelle d’un administrateur qui n’est pas l’auteur (aucun antivirus n’est exécuté).':'par une analyse antivirus.'} La publication exige un second administrateur. Les investisseurs ne reçoivent jamais d’URL de stockage : chaque consultation passe par un ticket à usage unique.</p></section>
-  {canEdit&&<section className="adm-card"><h3><UploadCloud size={18}/>Ajouter un document</h3>{uploadEnabled?<DocumentUpload roomId={roomId} onUploaded={onUploaded}/>:<p className="am-help">Le téléversement est désactivé sur cet environnement.</p>}</section>}
+  {canEdit&&<section className="adm-card"><h3><UploadCloud size={18}/>Importer des documents</h3>{uploadEnabled?<DocumentUpload roomId={roomId} onUploaded={onUploaded}/>:<p className="am-help">Le téléversement est désactivé sur cet environnement.</p>}</section>}
  </div>
 }
 function ScanIcon({Icon}:{Icon:typeof ShieldCheck}){return <Icon size={13}/>}
