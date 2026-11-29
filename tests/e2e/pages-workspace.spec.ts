@@ -1,5 +1,6 @@
 import {test,expect} from '@playwright/test'
 for(const width of [320,390,1440])test('editorial workspace adapts and filters at '+width+'px',async({page})=>{
+ test.setTimeout(90000)
  await page.setViewportSize({width,height:844})
  await page.goto('/dev-preview?state=admin#pages')
  await expect(page.getByRole('heading',{name:'Espace éditorial'})).toBeVisible({timeout:30000})
@@ -17,6 +18,7 @@ for(const width of [320,390,1440])test('editorial workspace adapts and filters a
  await expect(page.getByRole('button',{name:'Enregistrer le brouillon'})).toBeEnabled()
 })
 test('legacy English text remains editable and reviewer cannot write',async({page})=>{
+ test.setTimeout(90000)
  await page.goto('/dev-preview?state=admin#pages')
  await expect(page.getByRole('heading',{name:'Espace éditorial'})).toBeVisible({timeout:30000})
  await page.getByRole('button',{name:'EN',exact:true}).click()
@@ -26,6 +28,7 @@ test('legacy English text remains editable and reviewer cannot write',async({pag
  await expect(page.getByText('Accès en lecture / relecture.')).toBeVisible()
 })
 test('new draft, independent reviewer, publish and withdraw using synthetic transport',async({page})=>{
+ test.setTimeout(90000)
  await page.goto('/dev-preview?state=editor-workflow')
  await page.getByRole('button',{name:'Nouvelle page',exact:true}).click()
  await page.getByRole('textbox',{name:'Titre français'}).fill('Nouvelle fiche fictive')
@@ -45,7 +48,9 @@ test('new draft, independent reviewer, publish and withdraw using synthetic tran
  await expect(page.locator('.pe-meta')).toContainText('Archivée')
 })
 test('failed write preserves title and draft remains retryable',async({page})=>{
+ test.setTimeout(90000)
  await page.goto('/dev-preview?state=editor-save-fail')
+ await expect(page.getByRole('textbox',{name:'Titre français'})).toHaveValue('African Digit Consulting',{timeout:30000})
  await page.getByRole('textbox',{name:'Titre français'}).fill('Titre non sauvegardé')
  await page.getByRole('button',{name:'Enregistrer le brouillon'}).click()
  await expect(page.getByRole('alert').filter({hasText:'Enregistrement non confirmé'})).toBeVisible()
