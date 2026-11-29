@@ -1,0 +1,46 @@
+import {test,expect} from '@playwright/test'
+const panels=[['qa','Centre de conversations'],['finance','Registre financier'],['analytics','Engagement de la salle'],['technical','Reporting technique GitHub']] as const
+for(const width of [320,390,1440])for(const [view,heading] of panels)test('Operations '+view+' at '+width+'px',async({page})=>{
+ test.setTimeout(90000)
+ await page.setViewportSize({width,height:844})
+ await page.goto('/dev-preview?state=admin-operations#'+view)
+ await expect(page.getByRole('heading',{name:heading,exact:true})).toBeVisible({timeout:30000})
+ await expect.poll(()=>page.locator('.ops-workspace').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true)
+ if(view==='qa'){
+  await page.getByRole('button',{name:/À traiter/}).click()
+  await expect(page.getByRole('button',{name:/Question terminée/})).toHaveCount(0)
+  await page.getByRole('button',{name:/Question fictive/}).click()
+  await expect(page.getByText('Message fictif',{exact:true})).toBeVisible()
+  await page.getByRole('textbox',{name:'Réponse'}).fill('Réponse de démonstration')
+  await expect(page.getByRole('button',{name:'Envoyer la réponse'})).toBeEnabled()
+  await page.getByRole('button',{name:'Envoyer la réponse'}).click()
+  await expect(page.getByRole('textbox',{name:'Réponse'})).toHaveValue('')
+ }else if(view==='finance'){
+  await page.getByRole('button',{name:/Nouvel indicateur/}).click()
+  await expect(page.getByRole('button',{name:'Enregistrer le brouillon'})).toBeDisabled()
+  await page.getByRole('combobox',{name:'Section',exact:true}).selectOption('s3')
+  await page.getByRole('textbox',{name:/Périmètre/}).fill('Démo')
+  await page.getByRole('spinbutton',{name:/Valeur entière/}).fill('1200')
+  await page.getByLabel('Début',{exact:true}).fill('2026-01-01')
+  await page.getByLabel('Fin',{exact:true}).fill('2026-12-31')
+  await page.getByLabel('Définition FR',{exact:true}).fill('Définition de démonstration')
+  await page.getByLabel('Definition EN',{exact:true}).fill('Demo definition')
+  await expect(page.getByRole('button',{name:'Enregistrer le brouillon'})).toBeDisabled()
+  await page.getByRole('checkbox',{name:'Justificatif fictif'}).check()
+  await page.getByRole('button',{name:'Enregistrer le brouillon'}).click()
+  await expect(page.getByRole('heading',{name:'Nouvel indicateur',exact:true})).toHaveCount(0)
+ }else if(view==='analytics'){
+  await page.getByRole('button',{name:'Voir les données quotidiennes'}).click()
+  await expect(page.getByText('2026-11-28',{exact:true}).last()).toBeVisible()
+  await page.getByRole('combobox',{name:'Filtrer les interactions'}).selectOption('document_view_authorized')
+  await expect(page.getByText('Document démo',{exact:true})).toBeVisible()
+  await expect(page.getByText('Rubrique démo',{exact:true})).toHaveCount(0)
+ }else{
+  await expect(page.getByRole('button',{name:'Récupérer les métadonnées'})).toBeDisabled()
+  await page.getByRole('combobox',{name:'Produit'}).selectOption('demo')
+  await page.getByRole('button',{name:'Récupérer les métadonnées'}).click()
+  await expect(page.getByText('8 fusionnées',{exact:true})).toBeVisible()
+  await expect(page.getByRole('button',{name:'Créer un brouillon CMS'})).toBeEnabled()
+ }
+ await expect.poll(()=>page.locator('.ops-workspace').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true)
+})
