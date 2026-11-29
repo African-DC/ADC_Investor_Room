@@ -4,7 +4,7 @@ for(const width of [320,390,1440])test('editorial workspace adapts and filters a
  await page.goto('/dev-preview?state=admin#pages')
  await expect(page.getByRole('heading',{name:'Espace éditorial'})).toBeVisible({timeout:30000})
  await expect(page.getByRole('searchbox',{name:'Rechercher une page'})).toBeVisible()
- await expect.poll(()=>page.locator('.pages-workspace').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true)
+ await expect.poll(()=>page.locator('.pages-workspace').evaluate(el=>{const right=el.getBoundingClientRect().right;return el.scrollWidth<=el.clientWidth+1?'fits':JSON.stringify([...el.querySelectorAll('*')].filter(x=>x.getBoundingClientRect().right>right+1).slice(0,12).map(x=>({tag:x.tagName,cls:x.getAttribute('class'),right:Math.round(x.getBoundingClientRect().right),width:Math.round(x.getBoundingClientRect().width)})))})).toBe('fits')
  await page.getByRole('combobox',{name:'Filtrer les pages'}).selectOption('review')
  await page.getByRole('navigation',{name:'Pages de la salle'}).getByRole('button',{name:/KLASSCI/}).click()
  await expect(page.getByRole('button',{name:'Valider et publier'})).toBeVisible()
