@@ -1,6 +1,6 @@
 import {useState,type ChangeEvent,type DragEvent} from 'react'
 import {FilePlus2,Files,UploadCloud,CheckCircle2,AlertCircle} from 'lucide-react'
-import {MAX_UPLOAD,pdfCategories,validUpload} from '../documents/uploadRules'
+import {pdfCategories,validUpload} from '../documents/uploadRules'
 type Item={id:string;file:File;state:'waiting'|'uploading'|'done'|'error';message?:string}
 const labels:Record<string,string>={company:'Entreprise',products:'Produits',investment:'Investissement',finance:'Finances',traction:'Traction',team:'Équipe',technology:'Technologie',legal:'Juridique',compliance:'Conformité',other:'Autre'}
 export function DocumentUpload({roomId,onUploaded}:{roomId:string;onUploaded:()=>Promise<void>}){
