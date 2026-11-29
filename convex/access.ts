@@ -91,9 +91,9 @@ export const createLink=action({args:{roomId:v.id('rooms'),label:v.string(),targ
  const id=await ctx.runMutation(internal.access.storeLink,{...a,tokenHash:await sha256Hex(token)});return {token,id}
 }})
 
-export const inviteInvestor=action({args:{roomId:v.id('rooms'),label:v.string(),email:v.string(),targets:v.array(target),startsAt:v.number(),expiresAt:v.number(),grantUntil:v.number()},returns:v.union(v.null(),v.object({id:v.id('accessLinks'),emailQueued:v.boolean()})),handler:async(ctx,a)=>{
+export const inviteInvestor=action({args:{roomId:v.id('rooms'),label:v.string(),email:v.string(),targets:v.array(target),startsAt:v.number(),expiresAt:v.number(),grantUntil:v.number()},returns:v.union(v.null(),v.object({id:v.id('accessLinks'),emailQueued:v.boolean()})),handler:async(ctx,a):Promise<{id:Id<'accessLinks'>;emailQueued:boolean}>=>{
  const bytes=crypto.getRandomValues(new Uint8Array(32)),token=btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
- const id=await ctx.runMutation(internal.access.storeInvestorInvite,{...a,tokenHash:await sha256Hex(token),token})
+ const id:Id<'accessLinks'>=await ctx.runMutation(internal.access.storeInvestorInvite,{...a,tokenHash:await sha256Hex(token),token})
  return {id,emailQueued:true}
 }})
 export const storeInvestorInvite=internalMutation({args:{roomId:v.id('rooms'),label:v.string(),email:v.string(),targets:v.array(target),startsAt:v.number(),expiresAt:v.number(),grantUntil:v.number(),tokenHash:v.string(),token:v.string()},handler:async(ctx,a)=>{
