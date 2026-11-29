@@ -1,8 +1,37 @@
-import {useState} from 'react'
-import {Input} from '@ui-sdk/react/input'
-import {MAX_UPLOAD,pdfCategories,validUpload} from '../documents/uploadRules'
+import {useState,type ChangeEvent,type DragEvent} from 'react'
+import {FilePlus2,Files,UploadCloud,CheckCircle2,AlertCircle} from 'lucide-react'
+import {pdfCategories,validUpload} from '../documents/uploadRules'
+type Item={id:string;file:File;state:'waiting'|'uploading'|'done'|'error';message?:string}
+const labels:Record<string,string>={company:'Entreprise',products:'Produits',investment:'Investissement',finance:'Finances',traction:'Traction',team:'Équipe',technology:'Technologie',legal:'Juridique',compliance:'Conformité',other:'Autre'}
 export function DocumentUpload({roomId,onUploaded}:{roomId:string;onUploaded:()=>Promise<void>}){
- const [titleFr,setFr]=useState(''),[titleEn,setEn]=useState(''),[category,setCategory]=useState('finance'),[file,setFile]=useState<File|null>(null),[busy,setBusy]=useState(false),[status,setStatus]=useState<'idle'|'success'|'error'|'refresh-error'>('idle'),[key,setKey]=useState(0)
- const valid=!!file&&file.type==='application/pdf'&&validUpload({titleFr,titleEn,category,sizeBytes:file.size})
- return <form className="room-card admin-card" onSubmit={async e=>{e.preventDefault();if(!file||!valid||busy)return;setBusy(true);setStatus('idle');try{const data=new FormData();data.append('file',file);data.append('titleFr',titleFr);data.append('titleEn',titleEn);data.append('category',category);const result=await fetch('/api/documents/upload?roomId='+encodeURIComponent(roomId),{method:'POST',body:data,credentials:'same-origin',cache:'no-store'});if(result.status!==201||!(await result.json()).ok)throw Error('Upload failed');setStatus('success');setFile(null);setFr('');setEn('');setKey(k=>k+1);try{await onUploaded()}catch{setStatus('refresh-error')}}catch{setStatus('error')}finally{setBusy(false)}}}><h2>Importer un PDF</h2><p>PDF de 3 Mio maximum. Le document reste en brouillon jusqu’au contrôle externe et à la validation.</p><label className="field">Titre FR<Input required value={titleFr} maxLength={180} onValueChange={setFr}/></label><label className="field">Titre EN<Input required value={titleEn} maxLength={180} onValueChange={setEn}/></label><label className="field">Catégorie<select value={category} onChange={e=>setCategory(e.target.value)}>{pdfCategories.map(c=><option key={c} value={c}>{({company:'Entreprise',products:'Produits',investment:'Investissement',finance:'Finances',traction:'Traction',team:'Équipe',technology:'Technologie',legal:'Juridique',compliance:'Conformité',other:'Autre'} as Record<string,string>)[c]??c}</option>)}</select></label><label className="field">Fichier PDF<input key={key} required type="file" accept="application/pdf,.pdf" onChange={e=>{setFile(e.target.files?.[0]??null);setStatus('idle')}}/></label>{file&&<p>{file.name} · {Math.ceil(file.size/1024)} Kio {file.size>MAX_UPLOAD?'· fichier trop volumineux':''}</p>}<button className="primary" disabled={busy||!valid}>{busy?'Importation…':'Importer en brouillon'}</button>{status==='success'&&<p role="status">PDF enregistré. En attente du contrôle externe.</p>}{status==='refresh-error'&&<p role="status">PDF enregistré. Actualisez la liste.</p>}{status==='error'&&<p role="alert">Importation refusée ou indisponible.</p>}</form>
+ const [items,setItems]=useState<Item[]>([]),[category,setCategory]=useState('finance'),[busy,setBusy]=useState(false),[drag,setDrag]=useState(false),[notice,setNotice]=useState('')
+ function append(files:FileList|File[]|null){if(!files||busy)return;setNotice('');setItems(prev=>{const known=new Set(prev.map(x=>x.id)),next=[...prev];for(const file of Array.from(files).slice(0,30)){const id=file.name+':'+file.size+':'+file.lastModified;if(known.has(id))continue;known.add(id);next.push({id,file,state:'waiting'})}return next.slice(0,30)})}
+ function inputChange(e:ChangeEvent<HTMLInputElement>){append(e.currentTarget.files);e.currentTarget.value=''}
+ function drop(e:DragEvent<HTMLElement>){e.preventDefault();setDrag(false);append(e.dataTransfer.files)}
+ function update(id:string,state:Item['state'],message?:string){setItems(prev=>prev.map(item=>item.id===id?{...item,state,message}:item))}
+ async function upload(){if(busy)return;const pending=items.filter(item=>item.state!=='done');if(!pending.length)return;setBusy(true);setNotice('')
+  let ok=0,failed=0
+  for(const item of pending){
+   const title=item.file.name.replace(/\.pdf$/i,'').slice(0,180).trim()
+   if(!validUpload({titleFr:title,titleEn:title,category,sizeBytes:item.file.size})||(!/\.pdf$/i.test(item.file.name)&&item.file.type!=='application/pdf')){update(item.id,'error','PDF invalide ou supérieur à 3 Mio');failed++;continue}
+   update(item.id,'uploading')
+   try{const form=new FormData();form.append('file',item.file);form.append('titleFr',title);form.append('titleEn',title);form.append('category',category)
+    const response=await fetch('/api/documents/upload?roomId='+encodeURIComponent(roomId),{method:'POST',body:form,credentials:'same-origin',cache:'no-store'})
+    if(response.status!==201||!(await response.json() as {ok?:boolean}).ok)throw Error('Upload rejected')
+    update(item.id,'done');ok++
+   }catch{update(item.id,'error','Importation non confirmée. Réessayez ce document.');failed++}
+  }
+  setBusy(false)
+  if(ok){try{await onUploaded()}catch{setNotice('Documents enregistrés. Actualisez la bibliothèque pour afficher les nouveaux brouillons.')}}
+  if(!failed&&ok)setNotice(ok+' document(s) importé(s) en brouillon, en attente de contrôle.')
+ }
+ const pending=items.some(x=>x.state!=='done')
+ return <section className="du-batch" aria-label="Importer des documents">
+  <div className="du-batch-intro"><Files size={22}/><div><h3>Importer plusieurs documents PDF</h3><p>Jusqu’à 30 fichiers par lot · 3 Mio par PDF · contrôle requis avant publication</p></div></div>
+  <label className={'du-drop'+(drag?' is-drag':'')} onDragOver={e=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)} onDrop={drop}><UploadCloud size={28}/><strong>Glissez vos PDF ici</strong><span>ou sélectionnez-les depuis votre appareil</span><input aria-label="Choisir des fichiers PDF" type="file" accept=".pdf,application/pdf" multiple onChange={inputChange} disabled={busy}/></label>
+  <label className="field">Catégorie des documents<select value={category} onChange={e=>setCategory(e.target.value)} disabled={busy}>{pdfCategories.map(c=><option value={c} key={c}>{labels[c]??c}</option>)}</select></label>
+  {items.length>0&&<div className="du-queue"><strong>{items.length} fichier(s) sélectionné(s)</strong><ul>{items.map(item=><li key={item.id}><FilePlus2 size={18}/><div className="du-file"><strong>{item.file.name}</strong><small>{Math.ceil(item.file.size/1024)} Kio · {item.state==='done'?'Brouillon enregistré':item.state==='uploading'?'Importation en cours':item.state==='error'?(item.message??'Erreur'):'En attente'}</small></div>{item.state==='done'?<CheckCircle2 size={18} color="#228454"/>:item.state==='error'?<AlertCircle size={18} color="#ae401f"/>:<button className="dr-btn ghost" type="button" onClick={()=>setItems(prev=>prev.filter(x=>x.id!==item.id))} disabled={busy}>Retirer</button>}</li>)}</ul></div>}
+  {notice&&<p role="status" className="du-status">{notice}</p>}
+  <div className="du-actions"><button type="button" className="dr-btn" disabled={busy||!pending} onClick={()=>void upload()}>{busy?'Importation en cours…':'Importer les fichiers en brouillon'}</button><button type="button" className="dr-btn ghost" disabled={busy||!items.length} onClick={()=>setItems([])}>Vider la sélection</button></div>
+ </section>
 }
