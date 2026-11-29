@@ -40,8 +40,10 @@ export function DocumentUpload({roomId,onUploaded}:{roomId:string;onUploaded:()=
      if(controller.signal.aborted)break
     }
    }
-   if(succeeded){try{await onUploaded()}catch{setMessage('Documents enregistrés, mais actualisation indisponible. Rechargez la bibliothèque.')}}
-   if(!succeeded)setMessage('Aucune importation confirmée.')
+   let refreshFailed=false
+   if(succeeded){try{await onUploaded()}catch{refreshFailed=true}}
+   if(refreshFailed)setMessage('Documents enregistrés, mais actualisation indisponible. Rechargez la bibliothèque.')
+   else if(!succeeded)setMessage('Aucune importation confirmée.')
    else if(failed)setMessage(succeeded+' document(s) enregistré(s) ; '+failed+' en échec. Les fichiers confirmés ne seront pas renvoyés.')
    else setMessage(succeeded+' document(s) enregistré(s) en brouillon. Vérification et validation nécessaires avant publication.')
   }finally{abort.current=null;setBusy(false)}
