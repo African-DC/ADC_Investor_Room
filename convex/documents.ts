@@ -36,8 +36,25 @@ const documentItem=v.object({id:v.id('documents'),titleFr:v.string(),titleEn:v.s
 export const list=query({args:{roomId:v.id('rooms')},returns:v.array(documentItem),handler:async(ctx,a)=>{
  const scope=await access(ctx,a.roomId)
  if(!scope)return []
- const rows=await ctx.db.query('documents').withIndex('by_room_status',q=>q.eq('roomId',a.roomId).eq('status','published')).take(101)
- if(rows.length>100)throw Error('Pagination required')
+ // Scoped readers should not scan the entire room or hit the room-wide listing cap.
+ const live=scope.grants.filter(g=>g.capability==='document:read'&&g.revokedAt===undefined&&(g.startsAt===undefined||g.startsAt<=scope.now)&&(g.expiresAt===undefined||g.expiresAt>scope.now))
+ if(live.some(g=>g.effect==='deny'&&!g.resourceId))return []
+ let rows:Doc<'documents'>[]
+ if(live.some(g=>g.effect==='allow'&&!g.resourceId)){
+  rows=await ctx.db.query('documents').withIndex('by_room_status',q=>q.eq('roomId',a.roomId).eq('status','published')).take(101)
+  if(rows.length>100)throw Error('Pagination required')
+ }else{
+  const ids=new Set<Id<'documents'>>()
+  for(const g of live){
+   if(g.effect!=='allow'||!g.resourceId)continue
+   const id=ctx.db.normalizeId('documents',g.resourceId)
+   if(id&&permits(scope.user._id,scope.room,scope.grants,scope.now,'document:read',id,scope.nda))ids.add(id)
+  }
+  // grantsFor already bounds the number of grants; no unbounded scan or client-supplied IDs.
+  const candidates=await Promise.all([...ids].map(id=>ctx.db.get(id)))
+  rows=candidates.filter((row):row is Doc<'documents'>=>!!row&&row.roomId===a.roomId&&row.status==='published')
+  rows.sort((x,y)=>x._creationTime-y._creationTime||x._id.localeCompare(y._id))
+ }
  const items=[]
  for(const d of rows){
   if(!permits(scope.user._id,scope.room,scope.grants,scope.now,'document:read',d._id,scope.nda))continue

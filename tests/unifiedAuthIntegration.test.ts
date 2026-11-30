@@ -224,6 +224,20 @@ it('upload retries are scoped to the authorized room and actor and commit only o
  expect((await actor.query(api.admin.publishedPreview,{roomId}))?.documents).toEqual(expected)
  expect(await actor.query(api.documents.list,{roomId:otherRoom})).toEqual([])
  expect(await t.query(api.documents.list,{roomId})).toEqual([])
+ // A scoped reader must still get their document in a room with >100 published rows.
+ const wideGrant=await t.run(async ctx=>{
+  for(let i=0;i<105;i++)await ctx.db.insert('documents',{roomId,titleFr:'Published fixture '+i,titleEn:'Published fixture '+i,category:'finance',status:'published'})
+  const foreign=await ctx.db.query('documents').withIndex('by_room_status',q=>q.eq('roomId',otherRoom).eq('status','published')).first()
+  await ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'document:read',resourceId:foreign!._id,effect:'allow'})
+  await ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'document:read',resourceId:first,effect:'allow',expiresAt:Date.now()-1000})
+  return ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'document:read',effect:'allow',startsAt:Date.now()+60000})
+ })
+ expect(await actor.query(api.documents.list,{roomId})).toEqual(expected)
+ await t.run(ctx=>ctx.db.patch(wideGrant,{startsAt:Date.now()-1000}))
+ await expect(actor.query(api.documents.list,{roomId})).rejects.toThrow('Pagination required')
+ const wideDeny=await t.run(ctx=>ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'document:read',effect:'deny'}))
+ expect(await actor.query(api.documents.list,{roomId})).toEqual([])
+ await t.run(async ctx=>{await ctx.db.delete(wideGrant);await ctx.db.delete(wideDeny)})
  await t.run(ctx=>ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'document:read',resourceId:first,effect:'deny'}))
  expect(await actor.query(api.documents.list,{roomId})).toEqual([])
  await t.run(async ctx=>{
