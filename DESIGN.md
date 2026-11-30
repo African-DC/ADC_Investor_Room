@@ -35,3 +35,5 @@ Inline import stop action remains keyboard-accessible outside the disabled editi
 Investor library: a compact bilingual load-more button under the existing document list, visible for empty intermediate pages; loaded counts are not totals. Inline failure/retry and explicit refresh reset. Embedded PDF metadata is resolved independently for the opened section; unavailable references are not displayed. Preserve existing document actions, typography and mobile layout.
 
 Administrative PDF library: compact labelled title/category/status controls, explicit submit/reset, cursor navigation with current lot and displayed count. Empty intermediate lots explain continuation; loading/error states do not pretend a zero result. Legacy selectors expose a visible 100-row limitation until individually migrated.
+
+Page document selector: retain the quick recent-document select and add a collapsible inline library search, with labeled filters, explicit loading/error/empty-lot states, previous/next and accessible document selection. Keep the editor and upload actions in place; do not navigate away or auto-save merely from opening search.
