@@ -218,6 +218,8 @@ it('upload retries are scoped to the authorized room and actor and commit only o
   return ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'document:read',resourceId:first,effect:'allow'})
  })
  expect(await actor.query(api.documents.list,{roomId})).toEqual([])
+ expect(await actor.query(api.documents.listPage,{roomId,cursor:null})).toEqual({items:[],cursor:null,done:true})
+ expect(await actor.query(api.documents.resolveItems,{roomId,documentIds:[first]})).toEqual([])
  await actor.mutation(api.portal.acceptNda,{roomId,version:'fixture-nda',accepted:true})
  const expected=[{id:first,titleFr:'Rapport',titleEn:'Report',category:'finance',version:1,sizeBytes:bytes.length,download:false}]
  expect(await actor.query(api.documents.list,{roomId})).toEqual(expected)
@@ -235,9 +237,40 @@ it('upload retries are scoped to the authorized room and actor and commit only o
  expect(await actor.query(api.documents.list,{roomId})).toEqual(expected)
  await t.run(ctx=>ctx.db.patch(wideGrant,{startsAt:Date.now()-1000}))
  await expect(actor.query(api.documents.list,{roomId})).rejects.toThrow('Pagination required')
+ const lateStorage=await store()
+ const late=await t.run(async ctx=>{
+  const id=await ctx.db.insert('documents',{roomId,titleFr:'Dernier PDF',titleEn:'Last PDF',category:'finance',status:'published'})
+  const version=await ctx.db.insert('documentVersions',{roomId,documentId:id,version:1,storageId:lateStorage,sha256,sizeBytes:bytes.length,mime:'application/pdf',scanStatus:'clean',state:'published',createdAt:Date.now(),authorId:sess.user.id})
+  await ctx.db.patch(id,{currentVersionId:version});return id
+ })
+ const firstPage=await actor.query(api.documents.listPage,{roomId,cursor:null})
+ expect(firstPage.items).toEqual(expected);expect(firstPage.done).toBe(false);expect(firstPage.cursor).toBeTruthy()
+ const found=[...firstPage.items.map(x=>x.id)]
+ let page=firstPage,emptyContinuation=false
+ for(let i=0;i<8&&!page.done;i++){
+  page=await actor.query(api.documents.listPage,{roomId,cursor:page.cursor})
+  if(!page.items.length&&!page.done)emptyContinuation=true
+  found.push(...page.items.map(x=>x.id))
+ }
+ expect(page.done).toBe(true);expect(page.cursor).toBeNull();expect(emptyContinuation).toBe(true)
+ expect(found).toEqual([first,late])
+ const foreign=await t.run(async ctx=>(await ctx.db.query('documents').withIndex('by_room_status',q=>q.eq('roomId',otherRoom).eq('status','published')).first())!._id)
+ expect((await actor.query(api.documents.resolveItems,{roomId,documentIds:[late,first,late,foreign,'invalid']})).map(x=>x.id)).toEqual([late,first])
+ expect(await t.query(api.documents.listPage,{roomId,cursor:null})).toEqual({items:[],cursor:null,done:true})
+ expect(await t.query(api.documents.resolveItems,{roomId,documentIds:[first]})).toEqual([])
+ expect(await actor.query(api.documents.listPage,{roomId:otherRoom,cursor:null})).toEqual({items:[],cursor:null,done:true})
+ await expect(actor.query(api.documents.resolveItems,{roomId,documentIds:Array(101).fill(first)})).rejects.toThrow('Too many document references')
+ const lateDeny=await t.run(ctx=>ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'document:read',resourceId:late,effect:'deny'}))
+ expect(await actor.query(api.documents.resolveItems,{roomId,documentIds:[late]})).toEqual([])
+ await t.run(ctx=>ctx.db.delete(lateDeny))
  const wideDeny=await t.run(ctx=>ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'document:read',effect:'deny'}))
  expect(await actor.query(api.documents.list,{roomId})).toEqual([])
+ expect(await actor.query(api.documents.listPage,{roomId,cursor:firstPage.cursor})).toEqual({items:[],cursor:null,done:true})
+ expect(await actor.query(api.documents.resolveItems,{roomId,documentIds:[first,late]})).toEqual([])
  await t.run(async ctx=>{await ctx.db.delete(wideGrant);await ctx.db.delete(wideDeny)})
+ expect(await actor.query(api.documents.listPage,{roomId,cursor:null})).toEqual({items:expected,cursor:null,done:true})
+ expect(await actor.query(api.documents.listPage,{roomId,cursor:firstPage.cursor})).toEqual({items:[],cursor:null,done:true})
+ expect(await actor.query(api.documents.resolveItems,{roomId,documentIds:[first,late]})).toEqual(expected)
  await t.run(ctx=>ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'document:read',resourceId:first,effect:'deny'}))
  expect(await actor.query(api.documents.list,{roomId})).toEqual([])
  await t.run(async ctx=>{
