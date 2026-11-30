@@ -97,3 +97,14 @@ test('stale private recovery compares with the current revision and is not autom
  await expect(page.getByText('Brouillon enregistré sur le serveur.',{exact:true})).toBeVisible()
  await expect(page.getByText('Une copie privée existe, mais la page a changé depuis sa création.')).toHaveCount(0)
 })
+
+test('editorial notification shows a personal unread count and confirms read',async({page})=>{
+ await page.goto('/dev-preview?state=editor-stale-recovery')
+ const panel=page.getByRole('region',{name:'Notifications éditoriales'})
+ await expect(panel.getByRole('button',{name:/Notifications 1/})).toBeVisible()
+ await panel.getByRole('button',{name:/Notifications 1/}).click()
+ await expect(panel.getByText('Corrections demandées · Non lue')).toBeVisible()
+ await panel.getByRole('button',{name:'Marquer comme lue'}).click()
+ await expect(panel.getByRole('button',{name:'Marquer comme lue'})).toHaveCount(0)
+ await expect(panel.getByText('Corrections demandées',{exact:true})).toBeVisible()
+})

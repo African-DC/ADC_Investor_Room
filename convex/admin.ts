@@ -1,7 +1,7 @@
 // Isolated staging UI only. Explicit memberships, no auto-enrollment, MFA still required for production.
 import { query,mutation,internalMutation } from './_generated/server'
 import type { QueryCtx,MutationCtx } from './_generated/server'
-import type { Id } from './_generated/dataModel'
+import type { Id,Doc } from './_generated/dataModel'
 import { internal } from './_generated/api'
 import { authComponent } from './auth'
 import { hasAdminCapability } from './lib/adminPolicy'
@@ -181,6 +181,14 @@ export const transition=mutation({args:{roomId:v.id('rooms'),versionId:v.id('sec
  else if(a.action==='assign'){if(a.assignedReviewerMembershipId===undefined)throw Error('Reviewer selection required');await ctx.runMutation(internal.stagingCms.assignReviewer,{versionId:a.versionId,operatorId:user._id,assignedReviewerMembershipId:a.assignedReviewerMembershipId})}
  else if(a.action==='publish')await ctx.runMutation(internal.stagingCms.publish,{versionId:a.versionId,operatorId:user._id})
  else await ctx.runMutation(internal.stagingCms.reviewDecision,{versionId:a.versionId,operatorId:user._id,action:a.action,note:a.note})
+ const next=await ctx.db.get(a.versionId)
+ if(next&&(a.action==='submit'||a.action==='assign')&&next.assignedReviewerMembershipId&&(a.action==='submit'||next.assignedReviewerMembershipId!==version.assignedReviewerMembershipId)){
+  const recipient=await ctx.db.get(next.assignedReviewerMembershipId)
+  if(recipient&&hasAdminCapability(recipient,recipient.authUserId,a.roomId,'content:review'))await notifyEditor(ctx,next,recipient.authUserId,'review')
+ }else if(next&&(a.action==='approve'||a.action==='changes'||a.action==='publish')){
+  const recipient=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',next.authorId).eq('roomId',a.roomId)).unique()
+  if(hasAdminCapability(recipient,next.authorId,a.roomId,'content:edit'))await notifyEditor(ctx,next,next.authorId,a.action==='approve'?'approved':a.action==='publish'?'published':'changes')
+ }
  return {ok:true}
 }})
 export const archive=mutation({args:{roomId:v.id('rooms'),sectionId:v.id('sections')},handler:async(ctx,a):Promise<{ok:boolean}>=>{
@@ -275,6 +283,50 @@ export const recoveryDiscard=mutation({args:{roomId:v.id('rooms'),sectionId:v.id
 }})
 export const purgeRecovery=internalMutation({args:{},handler:async(ctx)=>{
  const rows=await ctx.db.query('editorialRecovery').withIndex('by_expiry',q=>q.lte('expiresAt',Date.now())).take(100)
+ for(const row of rows)await ctx.db.delete(row._id)
+ return rows.length
+}})
+
+type EditorialNotice=Doc<'editorialNotifications'>
+async function notifyEditor(ctx:MutationCtx,version:Doc<'sectionVersions'>,recipientId:string,kind:EditorialNotice['kind']){
+ const prior=await ctx.db.query('editorialNotifications').withIndex('by_version_recipient_kind',q=>q.eq('versionId',version._id).eq('recipientId',recipientId).eq('kind',kind)).unique()
+ const createdAt=Date.now(),fields={roomId:version.roomId,sectionId:version.sectionId,versionId:version._id,recipientId,kind,createdAt,expiresAt:createdAt+30*86400000}
+ if(prior)await ctx.db.patch(prior._id,{...fields,readAt:undefined});else await ctx.db.insert('editorialNotifications',fields)
+}
+async function editorialNoticeActor(ctx:QueryCtx|MutationCtx,roomId:Id<'rooms'>){
+ const actor=await admin(ctx,roomId)
+ if(!actor.membership.capabilities.some(c=>c==='content:edit'||c==='content:review'))throw Error('Unauthorized')
+ const room=await ctx.db.get(roomId)
+ if(!room||room.status==='archived')throw Error('Unavailable')
+ return actor
+}
+async function activeNotice(ctx:QueryCtx|MutationCtx,n:EditorialNotice,actor:Awaited<ReturnType<typeof admin>>,roomId:Id<'rooms'>){
+ if(n.recipientId!==actor.user._id||n.roomId!==roomId||n.expiresAt<=Date.now())return null
+ const section=await ctx.db.get(n.sectionId),version=await ctx.db.get(n.versionId)
+ if(!section||!version||section.roomId!==roomId||version.roomId!==roomId||version.sectionId!==section._id||section.latestVersionId!==version._id||version.state!==n.kind)return null
+ if(n.kind==='review'){
+  if(!actor.membership.capabilities.includes('content:review')||version.assignedReviewerMembershipId!==actor.membership._id||version.authorId===actor.user._id)return null
+ }else if(!actor.membership.capabilities.includes('content:edit')||version.authorId!==actor.user._id)return null
+ return version
+}
+export const editorialNotices=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>{
+ const actor=await editorialNoticeActor(ctx,a.roomId)
+ const rows=await ctx.db.query('editorialNotifications').withIndex('by_recipient_room_date',q=>q.eq('recipientId',actor.user._id).eq('roomId',a.roomId)).order('desc').take(51)
+ const items=[]
+ for(const n of rows.slice(0,50)){
+  const version=await activeNotice(ctx,n,actor,a.roomId);if(!version)continue
+  items.push({id:n._id,sectionId:n.sectionId,versionId:n.versionId,kind:n.kind,title:version.titleFr,number:version.version,createdAt:n.createdAt,read:n.readAt!==undefined})
+ }
+ return {items,limited:rows.length>50}
+}})
+export const readEditorialNotice=mutation({args:{roomId:v.id('rooms'),noticeId:v.id('editorialNotifications')},handler:async(ctx,a)=>{
+ const actor=await editorialNoticeActor(ctx,a.roomId),notice=await ctx.db.get(a.noticeId)
+ if(!notice||!await activeNotice(ctx,notice,actor,a.roomId))throw Error('Unavailable')
+ if(notice.readAt===undefined)await ctx.db.patch(notice._id,{readAt:Date.now()})
+ return {ok:true}
+}})
+export const purgeEditorialNotices=internalMutation({args:{},handler:async(ctx)=>{
+ const rows=await ctx.db.query('editorialNotifications').withIndex('by_expiry',q=>q.lte('expiresAt',Date.now())).take(100)
  for(const row of rows)await ctx.db.delete(row._id)
  return rows.length
 }})
