@@ -16,10 +16,12 @@ for(const width of [320,1440])test('page inline document upload and bilingual ti
  await expect(page.getByRole('textbox',{name:'Titre anglais'}).last()).toHaveValue('Financial statements 2026')
  await expect.poll(()=>page.locator('.du').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true)
  await page.getByRole('button',{name:'Importer et joindre',exact:true}).click()
+ await expect(page.locator('[data-document-id="fixture-uploaded-pdf"] .bk-doc')).toContainText('États financiers 2026')
+ await page.getByRole('button',{name:'Modifier le bloc Document'}).click()
  await expect(page.getByRole('combobox',{name:'Document de la bibliothèque'})).toHaveValue('fixture-uploaded-pdf')
  await expect(page.getByRole('button',{name:'Enregistrer le brouillon'})).toBeEnabled()
  await page.getByRole('button',{name:'EN',exact:true}).click()
- await expect(page.getByRole('combobox',{name:'Document de la bibliothèque'})).toHaveValue('fixture-uploaded-pdf')
+ await expect(page.locator('[data-document-id="fixture-uploaded-pdf"] .bk-doc')).toContainText('Financial statements 2026')
 })
 test('English title translates into French, manual correction retained and error retryable',async({page})=>{
  test.setTimeout(90000)
