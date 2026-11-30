@@ -1,5 +1,6 @@
 // Trusted Convex operator functions ONLY. Not callable by browsers. No production activation.
 import { internalMutation } from './_generated/server'
+import { internal } from './_generated/api'
 import type { MutationCtx } from './_generated/server'
 import type { Doc,Id } from './_generated/dataModel'
 import { hasAdminCapability } from './lib/adminPolicy'
@@ -58,6 +59,16 @@ export const draft=internalMutation({args:{roomId:v.id('rooms'),slug:v.string(),
  if(latest&&latest._id!==section.publishedVersionId&&latest.state!=='archived')await ctx.db.patch(latest._id,{state:'archived'})
  await ctx.db.patch(section._id,{latestVersionId:id})
  await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.section.drafted',resourceId:id,at:Date.now()});return id
+}})
+export const restoreVersion=internalMutation({args:{roomId:v.id('rooms'),sectionId:v.id('sections'),versionId:v.id('sectionVersions'),expectedVersionId:v.id('sectionVersions'),operatorId:v.string()},returns:v.id('sectionVersions'),handler:async(ctx,a):Promise<Id<'sectionVersions'>>=>{
+ staging();const section=await ctx.db.get(a.sectionId),old=await ctx.db.get(a.versionId)
+ if(!section||section.roomId!==a.roomId||!old||old.roomId!==a.roomId||old.sectionId!==section._id)throw Error('Unavailable')
+ if(section.latestVersionId!==a.expectedVersionId)throw Error('Version conflict')
+ if(old._id===section.latestVersionId)throw Error('Invalid version')
+ const id=await ctx.runMutation(internal.stagingCms.draft,{roomId:a.roomId,slug:section.slug,category:section.category,order:section.order,titleFr:old.titleFr,titleEn:old.titleEn,bodyFr:old.bodyFr,bodyEn:old.bodyEn,blocksFr:old.blocksFr,blocksEn:old.blocksEn,source:old.source,expectedVersionId:a.expectedVersionId,operatorId:a.operatorId})
+ await ctx.db.patch(id,{restoredFromVersionId:old._id})
+ await ctx.db.insert('auditLogs',{actorId:a.operatorId,event:'staging.section.restored',resourceId:id,at:Date.now()})
+ return id
 }})
 async function eligibleReviewer(ctx:MutationCtx,version:Doc<'sectionVersions'>,id:Id<'stagingAdminMemberships'>|null|undefined){
  if(!id)return undefined

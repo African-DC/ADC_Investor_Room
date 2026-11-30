@@ -3,11 +3,13 @@ import { confirm } from '@ui-sdk/react/alert-dialog'
 const ask=(title:string)=>confirm({title,description:'Cette action est journalisée.',cancelLabel:'Annuler',confirmLabel:'Confirmer'})
 import { Eye,PenLine,Save,Send,CheckCircle2,Archive,Plus,FileText,Undo2,Redo2,ImagePlus,Lock,Search,ChevronDown,PanelLeft } from 'lucide-react'
 import { BlockEditor,emptyBlock } from './BlockEditor'
+import {ConflictComparison,type ConflictSnapshot} from './ConflictComparison'
+import {VersionHistory,type HistoryLoader} from './VersionHistory'
 import { BlockView } from './BlockView'
 import type { ImageMap } from './BlockView'
 import { parseBlocks,textToBlocks,blocksToText,newId } from './schema'
 import type { Block } from './schema'
-import {startHistory,recordContent,stepContent,type ContentSnapshot} from './contentHistory'
+import {startHistory,recordContent,stepContent,insertCopies,type ContentSnapshot} from './contentHistory'
 import { brandFor } from '../brand/products'
 import type { AdminCommand } from '../admin/contracts'
 import { templates } from '../admin/contentTemplates'
@@ -16,23 +18,28 @@ import type { UploadedDocument } from '../admin/DocumentUpload'
 import './pages-workspace.css'
 type Latest={id:string;number:number;state:string;titleFr:string;titleEn:string;bodyFr:string;bodyEn:string;blocksFr?:string|null;blocksEn?:string|null;source:string;own:boolean;reviewNote?:string|null;assignedReviewerMembershipId?:string|null}
 export type EditorSection={id:string;slug:string;category:string;order:number;published:boolean;publishedNumber?:number|null;latest:Latest|null}
+export type RecoveryTransport={read:(sectionId:string)=>Promise<{payload:string;updatedAt:number;baseVersionId:string}|null>;write:(sectionId:string,baseVersionId:string,payload:string,expectedUpdatedAt:number|null)=>Promise<{updatedAt:number}>;discard:(sectionId:string,updatedAt:number)=>Promise<boolean>}
 type Doc={id:string;titleFr:string;titleEn:string;status?:string}
 const categories:[string,string][]=[['company','Entreprise'],['products','Produit'],['investment','Investissement'],['finance','Finances'],['traction','Traction'],['team','Équipe'],['technology','Technologie'],['legal','Juridique'],['compliance','Conformité'],['documents','Documents'],['updates','Actualités']]
 const stateLabel:Record<string,string>={draft:'Brouillon',review:'En relecture',changes:'À corriger',approved:'Approuvée',published:'Publiée',archived:'Archivée'}
 function load(json:string|null|undefined,fallback:string){try{return parseBlocks(json)??textToBlocks(fallback)}catch{return textToBlocks(fallback)}}
-export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,canReview,busy,run,reviewers=[],images:serverImages={},uploadImage,uploadEnabled=false,onDocumentUploaded,goDocuments}:{roomId:string;sections:EditorSection[];documents:Doc[];canEdit:boolean;canReview:boolean;reviewers?:{id:string;name:string;self:boolean}[];busy:boolean;run:(c:AdminCommand,onSuccess?:()=>void)=>Promise<void>;images?:ImageMap;uploadEnabled?:boolean;onDocumentUploaded?:()=>Promise<void>;goDocuments?:()=>void;uploadImage:(f:{dataUrl:string;width:number;height:number})=>Promise<string|null>}){
+export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,canReview,busy,run,reviewers=[],images:serverImages={},uploadImage,uploadEnabled=false,onDocumentUploaded,goDocuments,loadHistory,recovery,autoSaveDefault=false}:{recovery?:RecoveryTransport;autoSaveDefault?:boolean;loadHistory?:HistoryLoader;roomId:string;sections:EditorSection[];documents:Doc[];canEdit:boolean;canReview:boolean;reviewers?:{id:string;name:string;self:boolean}[];busy:boolean;run:(c:AdminCommand,onSuccess?:(receipt?:{draftVersionId?:string})=>void,options?:{silent?:boolean})=>Promise<void>;images?:ImageMap;uploadEnabled?:boolean;onDocumentUploaded?:()=>Promise<void>;goDocuments?:()=>void;uploadImage:(f:{dataUrl:string;width:number;height:number})=>Promise<string|null>}){
  const [localImages,setLocalImages]=useState<ImageMap>({}),[uploading,setUploading]=useState(false),[saving,setSaving]=useState(false),[saveError,setSaveError]=useState(false),images={...serverImages,...localImages}
  const upload=async(f:{dataUrl:string;width:number;height:number})=>{setUploading(true);try{const id=await uploadImage(f);if(id)setLocalImages(m=>({...m,[id]:{src:f.dataUrl,width:f.width,height:f.height}}));return id}finally{setUploading(false)}}
  const [docBusy,setDocBusy]=useState(false),[noticeBlock,setNoticeBlock]=useState<string|null>(null),[docNotice,setDocNotice]=useState(''),[docTarget,setDocTarget]=useState<{id:string;lang:'fr'|'en'}|null>(null),[localDocs,setLocalDocs]=useState<Doc[]>([])
+ const importProgress=useRef<{target:string;last:string}|null>(null)
  const documents=[...serverDocuments,...localDocs.filter(d=>!serverDocuments.some(s=>s.id===d.id))]
  const [hydrated,setHydrated]=useState(false)
  useEffect(()=>{setHydrated(true)},[])
  const sorted=useMemo(()=>[...sections].sort((a,b)=>a.order-b.order),[sections])
  const [current,setCurrent]=useState<string|'new'|null>(sorted[0]?.id??null)
  const section=sorted.find(s=>s.id===current)
+ const [historyOpen,setHistoryOpen]=useState(false)
  const [queue,setQueue]=useState(false),[noteOpen,setNoteOpen]=useState(false),[note,setNote]=useState(''),[mine,setMine]=useState(false),[selection,setSelection]=useState<{version:string;id:string}|null>(null)
  const frozen=section?.latest?.state==='review'||section?.latest?.state==='approved'
  const editable=canEdit&&!frozen
+ const [clipboard,setClipboard]=useState<{room:string;lang:'fr'|'en';blocks:Block[]}|null>(null),[clipboardNotice,setClipboardNotice]=useState('')
+ useEffect(()=>{setClipboard(null);setClipboardNotice('')},[roomId,canEdit])
  const [search,setSearch]=useState(''),[filter,setFilter]=useState('all'),[listOpen,setListOpen]=useState(true)
  const normalize=(value:string)=>value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
  const visible=sorted.filter(s=>(filter==='all'||(filter==='online'?s.published:s.latest?.state===filter))&&normalize([s.latest?.titleFr,s.slug,categories.find(c=>c[0]===s.category)?.[1]].join(' ')).includes(normalize(search.trim())))
@@ -44,38 +51,123 @@ export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,ca
  function resetContent(next:ContentSnapshot){applyHistory(startHistory(next))}
  function changeContent(next:ContentSnapshot){const prior=historyRef.current,updated=recordContent(prior,next);if(updated===prior)return;applyHistory(updated);setDirty(true)}
  function historyStep(direction:'undo'|'redo'){if(!editable||blocked||remoteChanged)return;const next=stepContent(historyRef.current,direction);if(next===historyRef.current)return;applyHistory(next);setDirty(true);setDocTarget(null);setNoticeBlock(null);setDocNotice('')}
+ const [autoSave,setAutoSave]=useState(autoSaveDefault),[savedAt,setSavedAt]=useState<number|null>(null),[awaitingVersion,setAwaitingVersion]=useState<string|null>(null)
+ const pendingNewSlug=useRef<string|null>(null)
  const loaded=useRef<{current:string|null;version:string|undefined}>({current:null,version:undefined})
  const remoteChanged=!!section&&dirty&&loaded.current.current===current&&(loaded.current.version!==section.latest?.id||frozen)
  useEffect(()=>{
   if(!current&&sorted.length){setCurrent(sorted[0].id);return}
+  if(awaitingVersion&&current!=='new'&&loaded.current.current===current){
+   if(section?.latest?.id===awaitingVersion){loaded.current={current,version:awaitingVersion};setAwaitingVersion(null);return}
+   if(section?.latest?.id===loaded.current.version)return
+   setAwaitingVersion(null)
+  }
   if(loaded.current.current===current&&(loaded.current.version===section?.latest?.id||dirty))return
   loaded.current={current,version:section?.latest?.id}
   if(current==='new'){setMeta({slug:'',category:'company',order:(sorted.at(-1)?.order??0)+10,titleFr:'',titleEn:'',source:''});resetContent({fr:[{id:newId(),type:'paragraph',text:''}],en:[]});setDirty(false);return}
   if(!section)return
   const l=section.latest;setMeta({slug:section.slug,category:section.category,order:section.order,titleFr:l?.titleFr??'',titleEn:l?.titleEn??'',source:l?.source??''})
   resetContent({fr:load(l?.blocksFr,l?.bodyFr??''),en:load(l?.blocksEn,l?.bodyEn??'')});setDirty(false)
- },[current,section?.latest?.id,dirty,sorted])
+ },[current,section?.latest?.id,dirty,sorted,awaitingVersion])
  useEffect(()=>{if(!dirty)return;const warn=(e:BeforeUnloadEvent)=>{e.preventDefault();e.returnValue=''};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn)},[dirty])
- useEffect(()=>{if(current==='new'&&!dirty&&!saving){const created=sorted.find(s=>s.slug===meta.slug);if(created)setCurrent(created.id)}},[current,dirty,saving,sorted,meta.slug])
- const blocks=lang==='fr'?fr:en,setBlocks=(b:Block[])=>{if(docTarget?.lang===lang&&!b.some(x=>x.id===docTarget.id&&x.type==='document'))setDocTarget(null);if(noticeBlock&&!b.some(x=>x.id===noticeBlock)){setNoticeBlock(null);setDocNotice('')}changeContent({...historyRef.current.present,[lang]:b})}
+ useEffect(()=>{if(current==='new'&&!dirty&&!saving&&pendingNewSlug.current){const created=sorted.find(s=>s.slug===pendingNewSlug.current);if(created){pendingNewSlug.current=null;setCurrent(created.id)}}},[current,dirty,saving,sorted])
+ const blocks=lang==='fr'?fr:en,setBlocks=(b:Block[])=>{if(docTarget?.lang===lang&&!b.some(x=>x.id===docTarget.id&&x.type==='document')){setDocTarget(null);importProgress.current=null}if(noticeBlock&&!b.some(x=>x.id===noticeBlock)){setNoticeBlock(null);setDocNotice('')}changeContent({...historyRef.current.present,[lang]:b})}
+ const copied=canEdit&&clipboard?.room===roomId?clipboard:null
+ function copyBlocks(items:Block[]){if(!editable||blocked||remoteChanged||!items.length)return;setClipboard({room:roomId,lang,blocks:structuredClone(items)});setClipboardNotice(items.length+' bloc(s) copié(s) dans cette salle.')}
+ function pasteBlocks(at:number){if(!editable||blocked||remoteChanged||!copied)return;const next=insertCopies(historyRef.current.present[lang],at,copied.blocks);if(!next){setClipboardNotice('Insertion impossible : limite de taille ou de nombre de blocs atteinte.');return}setBlocks(next);setClipboardNotice(copied.blocks.length+' bloc(s) collé(s) en '+(lang==='fr'?'français':'anglais')+'.');setDocTarget(null)}
  const duplicate=current==='new'&&sorted.some(s=>s.slug===meta.slug)
  const invalidBlocks=useMemo(()=>{try{parseBlocks(JSON.stringify(fr));parseBlocks(JSON.stringify(en));return [...fr,...en].some(b=>b.type==='document'&&!b.documentId)}catch{return true}},[fr,en])
  const bodyFor=(items:Block[],language:'fr'|'en')=>blocksToText(items).trim()||(items.some(b=>b.type==='document'&&b.documentId)?(language==='fr'?'Documents joints':'Attached documents'):'')
  const englishIncomplete=en.length>0&&!bodyFor(en,'en')
  const valid=!englishIncomplete&&!!meta.slug.match(/^[a-z0-9-]{1,80}$/)&&!duplicate&&!!meta.titleFr.trim()&&meta.titleFr.trim().length<=180&&meta.titleEn.trim().length<=180&&!!bodyFor(fr,'fr')&&!!meta.source.trim()&&meta.source.trim().length<=2000&&Number.isSafeInteger(meta.order)&&meta.order>=0&&meta.order<=10000&&!invalidBlocks&&!remoteChanged
- const blocked=!hydrated||busy||saving||uploading||docBusy||(current!==null&&loaded.current.current!==current)
+ const blocked=!hydrated||busy||saving||uploading||docBusy||!!awaitingVersion||(current!==null&&loaded.current.current!==current)
  const missing=[!meta.slug.match(/^[a-z0-9-]{1,80}$/)?'identifiant (80 caractères maximum)':null,duplicate?'identifiant déjà utilisé':null,englishIncomplete?'contenu anglais (ou supprimer les blocs anglais pour conserver le français)':null,!meta.titleFr.trim()?'titre français':null,meta.titleFr.trim().length>180||meta.titleEn.trim().length>180?'titre trop long':null,!bodyFor(fr,'fr')?'contenu français':null,!meta.source.trim()?'source':null,meta.source.trim().length>2000?'source trop longue':null,invalidBlocks?'blocs incomplets ou hors limites (vérifier les liens HTTPS et la longueur des champs)':null,(!Number.isSafeInteger(meta.order)||meta.order<0||meta.order>10000)?'ordre (entier de 0 à 10 000)':null,remoteChanged?'version modifiée par un autre administrateur':null].filter(Boolean)
- async function choose(id:string|'new'){if(blocked||id===current)return;if(dirty&&!await ask('Abandonner les modifications non enregistrées ?'))return;setQueue(false);setNoteOpen(false);setNote('');setSelection(null);setSaveError(false);setDocTarget(null);setNoticeBlock(null);setDocNotice('');setDirty(false);setCurrent(id);setLang('fr');if(typeof window!=='undefined'&&window.matchMedia('(max-width: 800px)').matches)setListOpen(false)}
+ async function choose(id:string|'new'){if(blocked||id===current)return;if(dirty&&!await ask('Abandonner les modifications non enregistrées ?'))return;pendingNewSlug.current=null;setHistoryOpen(false);setQueue(false);setNoteOpen(false);setNote('');setSelection(null);setSaveError(false);setSavedAt(null);setAwaitingVersion(null);setDocTarget(null);setNoticeBlock(null);setDocNotice('');setDirty(false);setCurrent(id);setLang('fr');if(typeof window!=='undefined'&&window.matchMedia('(max-width: 800px)').matches)setListOpen(false)}
+ function openDocumentTarget(id:string,language:'fr'|'en'){importProgress.current=null;setDocTarget({id,lang:language})}
  async function attachDocument(d:UploadedDocument){
-  setNoticeBlock(docTarget?.id??null);const oldDocumentId=blocks.find(b=>b.id===docTarget?.id&&b.type==='document');setLocalDocs(old=>[...old.filter(x=>x.id!==d.id),d]);const attach=(old:Block[],language:'fr'|'en'):Block[]=>{if(docTarget?.lang===language&&old.some(b=>b.id===docTarget.id&&b.type==='document'))return old.map(b=>b.id===docTarget.id&&b.type==='document'?{...b,documentId:d.id}:b);if(oldDocumentId?.type==='document'&&oldDocumentId.documentId&&old.some(b=>b.type==='document'&&b.documentId===oldDocumentId.documentId))return old.map(b=>b.type==='document'&&b.documentId===oldDocumentId.documentId?{...b,documentId:d.id}:b);return old.some(b=>b.type==='document'&&b.documentId===d.id)?old:[...old,{id:newId(),type:'document',documentId:d.id,caption:''}]};changeContent({fr:attach(historyRef.current.present.fr,'fr'),en:historyRef.current.present.en.length?attach(historyRef.current.present.en,'en'):[]});setMode('edit');setDocNotice('PDF importé et ajouté au brouillon. Faites vérifier et publier le document dans la bibliothèque, puis attribuez les droits nécessaires. Enregistrez aussi cette page.');setDocTarget(null)
+  if(!docTarget)throw Error('Missing document target')
+  const target=docTarget,prior=importProgress.current?.target===target.id?importProgress.current.last:null
+  const snapshot=historyRef.current.present
+  const original=snapshot[target.lang].find(b=>b.id===target.id&&b.type==='document')
+  const oldId=original?.type==='document'?original.documentId:''
+  const attach=(old:Block[],language:'fr'|'en'):Block[]=>{
+   if(old.some(b=>b.type==='document'&&b.documentId===d.id))return old
+   const at=old.findIndex(b=>b.type==='document'&&(prior?b.documentId===prior:language===target.lang?b.id===target.id:!!oldId&&b.documentId===oldId))
+   if(!prior&&at>=0)return old.map((b,i)=>i===at?{...b,documentId:d.id}:b) as Block[]
+   const next:Block={id:newId(),type:'document',documentId:d.id,caption:''}
+   return at>=0?[...old.slice(0,at+1),next,...old.slice(at+1)]:[...old,next]
+  }
+  const next={fr:attach(snapshot.fr,'fr'),en:snapshot.en.length?attach(snapshot.en,'en'):[]}
+  if(next.fr.length>300||next.en.length>300)throw Error('Block limit')
+  importProgress.current={target:target.id,last:d.id}
+  setNoticeBlock(target.id);setLocalDocs(old=>[...old.filter(x=>x.id!==d.id),d]);changeContent(next);setMode('edit')
+  setDocNotice('PDF importé et ajouté au brouillon. Faites vérifier et publier les documents dans la bibliothèque, puis attribuez les droits nécessaires. Enregistrez aussi cette page.')
   try{await onDocumentUploaded?.()}catch{setDocNotice('PDF importé et joint au brouillon. La bibliothèque n’a pas pu être actualisée ; ne réimportez pas le fichier. Enregistrez la page puis actualisez la bibliothèque.')}
  }
- async function save(){
-  if(!editable||!valid||blocked)return
-  setSaving(true);setSaveError(false);let confirmed=false
-  const enBlocks=en.length?en:fr,textFr=bodyFor(fr,'fr'),textEn=bodyFor(enBlocks,'en')
-  try{await run({kind:'draft',roomId,slug:meta.slug,category:meta.category as never,order:meta.order,titleFr:meta.titleFr.trim(),titleEn:meta.titleEn.trim()||meta.titleFr.trim(),bodyFr:textFr,bodyEn:textEn,blocksFr:JSON.stringify(fr),blocksEn:JSON.stringify(enBlocks),source:meta.source.trim(),expectedVersionId:loaded.current.version??null},()=>{confirmed=true;setDirty(false)})}catch{/* no confirmed write */}finally{setSaving(false);if(!confirmed)setSaveError(true)}
+ const importCapacity=Math.max(0,Math.min(10,300-fr.length+(docTarget?.lang==='fr'&&!importProgress.current?1:0),en.length?300-en.length+(docTarget?.lang==='en'&&!importProgress.current?1:0):10))
+ const recoveryRef=useRef(recovery)
+ useEffect(()=>{recoveryRef.current=recovery},[recovery])
+ const recoveryKey=editable&&section?.latest&&current!=='new'?section.id+':'+section.latest.id:null
+ const [recovered,setRecovered]=useState<{key:string;record:Awaited<ReturnType<RecoveryTransport['read']>>;error:boolean}|null>(null)
+ const recoveryStamp=useRef<{key:string;value:number|null}>({key:'',value:null}),recoveryFlight=useRef(false)
+ const candidate=recovered?.key===recoveryKey?recovered?.record:null
+ const staleCandidate=!!candidate&&candidate.baseVersionId!==section?.latest?.id
+ const [compareOpen,setCompareOpen]=useState(false),[manualResolution,setManualResolution]=useState(false)
+ useEffect(()=>{setManualResolution(false)},[current])
+ const comparison=remoteChanged||staleCandidate
+ useEffect(()=>{setCompareOpen(false)},[current,section?.latest?.id])
+ const recoveryReady=!recovery||!recoveryKey||recovered?.key===recoveryKey
+ useEffect(()=>{
+  const transport=recoveryRef.current,id=section?.id,key=recoveryKey
+  if(!transport||!id||!key||saving||recovered?.key===key)return
+  let alive=true;recoveryStamp.current={key,value:null}
+  void transport.read(id).then(record=>{if(alive){recoveryStamp.current={key,value:record?.updatedAt??null};setRecovered({key,record,error:false})}}).catch(()=>{if(alive)setRecovered({key,record:null,error:true})})
+  return()=>{alive=false}
+ },[recoveryKey,section?.id,saving,recovered?.key])
+ const [checkpoint,setCheckpoint]=useState<{key:string;status:'saved'|'error';payload?:string}|null>(null)
+ const recoveryPayload=JSON.stringify({titleFr:meta.titleFr,titleEn:meta.titleEn,source:meta.source,blocksFr:JSON.stringify(fr),blocksEn:JSON.stringify(en)})
+ useEffect(()=>{
+  const transport=recoveryRef.current,key=recoveryKey,id=section?.id,base=section?.latest?.id
+  if(!transport||!key||!id||!base||!recoveryReady||candidate||!dirty||blocked||remoteChanged||recovered?.error||docTarget||!autoSave)return
+  let alive=true
+  const timer=setTimeout(()=>{if(recoveryFlight.current||document.visibilityState!=='visible'||!navigator.onLine||recoveryStamp.current.key!==key)return;recoveryFlight.current=true;void transport.write(id,base,recoveryPayload,recoveryStamp.current.value).then(r=>{if(recoveryStamp.current.key===key)recoveryStamp.current.value=r.updatedAt;if(alive)setCheckpoint({key,status:'saved',payload:recoveryPayload})}).catch(()=>{if(alive)setCheckpoint({key,status:'error'})}).finally(()=>{recoveryFlight.current=false})},3000)
+  return()=>{alive=false;clearTimeout(timer)}
+ },[recoveryKey,section?.id,section?.latest?.id,recoveryReady,candidate,dirty,blocked,remoteChanged,recovered?.error,docTarget,autoSave,recoveryPayload])
+ async function resolveRecovery(restore:boolean){
+  const transport=recoveryRef.current,key=recoveryKey,id=section?.id,record=candidate
+  if(!transport||!key||!id||!record||blocked||(restore&&(dirty||staleCandidate)))return
+  if(!restore){if(!await ask('Supprimer cette copie privée de récupération ?'))return;try{if(!await transport.discard(id,record.updatedAt))throw Error('Conflict');recoveryStamp.current={key,value:null};setRecovered({key,record:null,error:false})}catch{setCheckpoint({key,status:'error'})}return}
+  try{const payload=JSON.parse(record.payload) as {titleFr:string;titleEn:string;source:string;blocksFr:string;blocksEn:string};const a=parseBlocks(payload.blocksFr),b=parseBlocks(payload.blocksEn);if(!a||!b)throw Error('Invalid recovery');setMeta(m=>({...m,titleFr:payload.titleFr,titleEn:payload.titleEn,source:payload.source}));changeContent({fr:a,en:b});setDirty(true);setRecovered({key,record:null,error:false})}catch{setCheckpoint({key,status:'error'})}
  }
+ const remoteSnapshot=section?.latest?{titleFr:section.latest.titleFr,titleEn:section.latest.titleEn,source:section.latest.source,fr:load(section.latest.blocksFr,section.latest.bodyFr),en:load(section.latest.blocksEn,section.latest.bodyEn)}:null
+ function localSnapshot():ConflictSnapshot|null{
+  if(remoteChanged)return {titleFr:meta.titleFr,titleEn:meta.titleEn,source:meta.source,fr,en}
+  if(!candidate)return null
+  try{const p=JSON.parse(candidate.payload),a=parseBlocks(p.blocksFr),b=parseBlocks(p.blocksEn);return a&&b?{titleFr:p.titleFr,titleEn:p.titleEn,source:p.source,fr:a,en:b}:null}catch{return null}
+ }
+ function adoptComparison(next:ConflictSnapshot,version:string){
+  if(!editable||blocked||!section||section.latest?.id!==version)return
+  // This is a fresh local draft based on the CURRENT revision, never a forced server write.
+  loaded.current={current,version};setMeta(m=>({...m,titleFr:next.titleFr,titleEn:next.titleEn,source:next.source}));resetContent({fr:next.fr,en:next.en});setDirty(true);setManualResolution(true);setSaveError(false);setCompareOpen(false);setRecovered({key:recoveryKey!,record:null,error:false})
+ }
+ const saveFlight=useRef(false)
+ async function save(automatic=false){
+  if(!editable||!valid||blocked||!dirty||!recoveryReady||candidate||compareOpen||saveFlight.current)return
+  saveFlight.current=true
+  setSaving(true);setSaveError(false);let confirmed=false
+  const checkpointReceipt=recoveryStamp.current.key===recoveryKey?recoveryStamp.current.value:null
+  const enBlocks=en.length?en:fr,textFr=bodyFor(fr,'fr'),textEn=bodyFor(enBlocks,'en')
+  try{await run({kind:'draft',roomId,slug:meta.slug,category:meta.category as never,order:meta.order,titleFr:meta.titleFr.trim(),titleEn:meta.titleEn.trim()||meta.titleFr.trim(),bodyFr:textFr,bodyEn:textEn,blocksFr:JSON.stringify(fr),blocksEn:JSON.stringify(enBlocks),source:meta.source.trim(),expectedVersionId:loaded.current.version??null},receipt=>{confirmed=true;setManualResolution(false);if(current==='new')pendingNewSlug.current=meta.slug;else if(receipt?.draftVersionId)setAwaitingVersion(receipt.draftVersionId);setSavedAt(Date.now());setDirty(false)},{silent:automatic});if(confirmed&&section&&checkpointReceipt!==null){try{await recoveryRef.current?.discard(section.id,checkpointReceipt)}catch{/* keep recoverable copy on failure */}}}catch{/* no confirmed write */}finally{saveFlight.current=false;setSaving(false);if(!confirmed)setSaveError(true)}
+ }
+ const saveRef=useRef(save)
+ useEffect(()=>{saveRef.current=save})
+ useEffect(()=>{
+  if(!autoSave||!editable||!dirty||!valid||blocked||!recoveryReady||candidate||compareOpen||current==='new'||!section||saveError||manualResolution||docTarget||historyOpen||queue)return
+  let timer:ReturnType<typeof setTimeout>|undefined
+  const schedule=()=>{clearTimeout(timer);if(document.visibilityState==='visible'&&navigator.onLine)timer=setTimeout(()=>{if(document.visibilityState==='visible'&&navigator.onLine)void saveRef.current(true)},10000)}
+  schedule();document.addEventListener('visibilitychange',schedule);window.addEventListener('online',schedule);window.addEventListener('offline',schedule)
+  return()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',schedule);window.removeEventListener('online',schedule);window.removeEventListener('offline',schedule)}
+ },[autoSave,editable,dirty,valid,blocked,recoveryReady,candidate,compareOpen,current,section?.id,saveError,manualResolution,docTarget,historyOpen,queue,meta,fr,en])
  const l=section?.latest,b=brandFor(meta.slug)
  const assigned=l?.assignedReviewerMembershipId??null,assignedMember=reviewers.find(r=>r.id===assigned),myReviewer=reviewers.find(r=>r.self),chosen=selection&&selection.version===l?.id?selection.id:(assignedMember?assignedMember.id:'')
  const tasks=visible.filter(s=>s.latest&&['review','changes','approved','draft'].includes(s.latest.state)&&(!mine||(s.latest.state==='review'&&!s.latest.own&&!!myReviewer&&s.latest.assignedReviewerMembershipId===myReviewer.id)||(s.latest.state==='changes'&&s.latest.own)))
@@ -85,7 +177,7 @@ export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,ca
   const block=emptyBlock(type)
   if(blocks.length>=300||(lang==='en'&&!en.length&&fr.length>=300))return
   if(lang==='en'&&!en.length)changeContent({...historyRef.current.present,en:[...structuredClone(fr).map(x=>({...x,id:newId()})),block]});else setBlocks([...blocks,block])
-  setMode('edit');if(type==='document'){setDocTarget({id:block.id,lang})}
+  setMode('edit');if(type==='document'){openDocumentTarget(block.id,lang)}
   requestAnimationFrame(()=>document.getElementById('edit-block-'+block.id)?.scrollIntoView({block:'nearest'}))
  }
  const displayTitle=(lang==='en'&&meta.titleEn)||meta.titleFr||'Sans titre'
@@ -95,10 +187,11 @@ export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,ca
   {current?<section className="pe-main">
    <header className="pe-head">
     <div className="pe-titles">{l&&<p className="pe-meta"><span className={'pe-state st-'+l.state}>{stateLabel[l.state]}</span> Version {l.number}{section?.published&&l.state!=='published'&&<span className="pe-live"> · En ligne : {section.publishedNumber?'v'+section.publishedNumber:'version précédente'}</span>}{dirty&&<em> · modifications non enregistrées</em>}</p>}{!l&&<p className="pe-meta">Nouvelle page · non publiée</p>}</div>
-    <div className="pe-actions">
+    <div className="pe-actions">{loadHistory&&section?.latest&&<button type="button" className="dr-btn ghost" disabled={blocked||dirty} aria-expanded={historyOpen} onClick={()=>setHistoryOpen(v=>!v)}>Historique des versions</button>}
      <div className="pe-seg" role="group" aria-label="Langue"><button type="button" aria-pressed={lang==='fr'} disabled={blocked} onClick={()=>{setDocTarget(null);setLang('fr')}}>FR</button><button type="button" aria-pressed={lang==='en'} disabled={blocked} onClick={()=>{setDocTarget(null);setLang('en')}}>EN</button></div>
      {editable&&<div className="pe-seg" role="group" aria-label="Affichage"><button type="button" disabled={blocked} aria-pressed={mode==='edit'} onClick={()=>setMode('edit')} title="Édition"><PenLine size={15}/> Édition</button><button type="button" disabled={blocked} aria-pressed={mode==='preview'} onClick={()=>setMode('preview')} title="Aperçu investisseur"><Eye size={15}/> Aperçu</button></div>}
-     {editable&&<button type="button" className="dr-btn pe-save" disabled={blocked||!valid||!dirty} onClick={()=>void save()}><Save size={16}/>Enregistrer le brouillon</button>}
+     {editable&&current!=='new'&&<label className="pw-review-mine"><input type="checkbox" checked={autoSave} disabled={saving||busy} onChange={e=>{setAutoSave(e.target.checked);if(e.target.checked)setSaveError(false)}}/>Sauvegarde automatique</label>}
+     {editable&&<button type="button" className="dr-btn pe-save" disabled={blocked||!recoveryReady||!!candidate||compareOpen||!valid||!dirty} onClick={()=>void save()}><Save size={16}/>Enregistrer le brouillon</button>}
      {canEdit&&l?.state==='draft'&&l.own&&!dirty&&<><label className="pw-review-select"><span>Relecteur (facultatif)</span><select aria-label="Relecteur" disabled={blocked} value={chosen} onChange={e=>setSelection({version:l.id,id:e.target.value})}><option value="">File commune</option>{reviewers.filter(r=>!r.self).map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label><button type="button" className="dr-btn ghost" disabled={blocked} onClick={()=>void run({kind:'transition',roomId,versionId:l.id,action:'submit',assignedReviewerMembershipId:chosen||null},()=>setSelection(null))}><Send size={16}/>Soumettre en relecture</button></>}
      {canReview&&l?.state==='review'&&!l.own&&!dirty&&<><button type="button" className="dr-btn pe-publish" disabled={blocked} onClick={async()=>{if(await ask('Approuver cette version ?'))void run({kind:'transition',roomId,versionId:l.id,action:'approve'})}}><CheckCircle2 size={16}/>Approuver</button><button type="button" className="dr-btn ghost" disabled={blocked} onClick={()=>setNoteOpen(v=>!v)}>Demander des corrections</button></>}
      {canReview&&l?.state==='approved'&&!l.own&&!dirty&&<button type="button" className="dr-btn pe-publish" disabled={blocked} onClick={async()=>{if(await ask('Publier cette version approuvée ?'))void run({kind:'transition',roomId,versionId:l.id,action:'publish'})}}>Publier</button>}
@@ -111,9 +204,14 @@ export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,ca
    {l?.state==='changes'&&l.reviewNote&&<div className="pe-notice" role="status"><strong>Corrections demandées :</strong> {l.reviewNote}</div>}
    {noteOpen&&l?.state==='review'&&!l.own&&canReview&&<div className="pw-review-note"><label>Corrections à effectuer<textarea value={note} maxLength={2000} onChange={e=>setNote(e.target.value)}/></label><button type="button" className="dr-btn" disabled={blocked||!note.trim()} onClick={()=>void run({kind:'transition',roomId,versionId:l.id,action:'changes',note:note.trim()},()=>{setNoteOpen(false);setNote('')})}>Renvoyer à l’auteur</button></div>}
    {frozen&&<p className="pe-notice">Version verrouillée {l?.state==='approved'?'après approbation':'pendant la relecture'}. {section?.published?'La version en ligne reste inchangée.':'Cette version n’est pas visible aux investisseurs.'}</p>}
-   {remoteChanged&&<div className="pe-notice pe-error" role="alert">Une nouvelle version existe sur le serveur. Votre saisie est conservée. <button className="be-add" type="button" onClick={async()=>{if(await ask('Abandonner votre saisie et charger la nouvelle version ?')){loaded.current={current:null,version:undefined};setDirty(false)}}}>Charger la dernière version</button></div>}
+   {historyOpen&&loadHistory&&section&&l&&!dirty&&<VersionHistory key={section.id+'-'+l.id} sectionId={section.id} latest={l} load={loadHistory} canRestore={editable&&!blocked&&!remoteChanged} restore={async versionId=>{if(await ask('Restaurer cette version dans un nouveau brouillon ?'))await run({kind:'restoreVersion',roomId,sectionId:section.id,versionId,expectedVersionId:l.id},()=>setHistoryOpen(false))}}/>}
+   {remoteChanged&&<div className="pe-notice pe-error" role="alert">Une nouvelle version existe sur le serveur. Votre saisie est conservée. {editable&&<button type="button" className="be-add" onClick={()=>setCompareOpen(v=>!v)} aria-expanded={compareOpen}>Comparer les modifications</button>} <button className="be-add" type="button" onClick={async()=>{if(await ask('Abandonner votre saisie et charger la nouvelle version ?')){loaded.current={current:null,version:undefined};setDirty(false)}}}>Charger la dernière version</button></div>}
    {!canEdit&&<div className="pe-notice" role="status"><Lock size={18}/><span><b>Accès en lecture / relecture.</b> Pour modifier le texte ou ajouter des photos, demandez le droit « Rédiger les pages » à un administrateur habilité.</span></div>}
 
+   {editable&&<p className="pe-save-status" role="status" aria-live="polite">{saving?'Enregistrement en cours…':awaitingVersion?'Enregistré sur le serveur · actualisation de la version requise.':remoteChanged?'Conflit de version · sauvegarde automatique suspendue.':saveError?'Sauvegarde automatique suspendue après un échec.':manualResolution?'Comparaison appliquée à un brouillon local. Enregistrement manuel requis.':dirty?(autoSave&&current!=='new'&&valid&&!docTarget?'Sauvegarde automatique après 10 secondes sans modification.':'Modifications non enregistrées.'):savedAt?'Brouillon enregistré sur le serveur.':autoSave&&current!=='new'?'Sauvegarde automatique activée.':''}</p>}
+   {candidate&&editable&&<div className="pe-notice" role="status"><span>{staleCandidate?'Une copie privée existe, mais la page a changé depuis sa création.':'Une copie privée de récupération est disponible pour cette page.'}</span>{staleCandidate?<button type="button" className="be-add" disabled={blocked||dirty} aria-expanded={compareOpen} onClick={()=>setCompareOpen(v=>!v)}>Comparer la copie privée</button>:<button type="button" className="be-add" disabled={blocked||dirty} onClick={()=>void resolveRecovery(true)}>Restaurer ma saisie</button>}<button type="button" className="be-add" disabled={blocked} onClick={()=>void resolveRecovery(false)}>Supprimer la copie</button></div>}
+   {compareOpen&&comparison&&editable&&remoteSnapshot&&section?.latest&&localSnapshot()&&<ConflictComparison key={section.latest.id+':'+(remoteChanged?'local':candidate?.updatedAt)} version={section.latest.id} number={section.latest.number} local={localSnapshot()!} remote={remoteSnapshot} disabled={blocked} apply={adoptComparison}/>}
+   {(dirty||checkpoint?.status==='error')&&checkpoint?.key===recoveryKey&&<p className="pe-save-status" role="status">{checkpoint.status==='saved'?(checkpoint.payload===recoveryPayload?'Une copie privée de récupération a été confirmée.':'Les dernières modifications ne sont pas encore dans la copie privée.'):'Copie de récupération non confirmée.'}</p>}
    {saveError&&<p role="alert" className="pe-notice pe-error">Enregistrement non confirmé. Vos modifications sont conservées ici. Vérifiez votre connexion et vos droits avant de réessayer.</p>}
    {canEdit&&dirty&&!valid&&<p role="status" className="pe-notice">À renseigner avant l’enregistrement : {missing.join(', ')}.</p>}
    {editable&&<details key={current} className="pe-settings" open={current==='new'}><summary>Réglages de la page</summary><div className="pe-settings-grid">
@@ -125,9 +223,11 @@ export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,ca
     {lang==='en'&&en.length===0&&<button type="button" className="be-add" disabled={blocked} onClick={()=>{changeContent({...historyRef.current.present,en:structuredClone(fr).map(x=>({...x,id:newId()}))})}}><Undo2 size={14}/>Copier la version française pour traduire</button>}
    </div></details>}
    <div className={'pe-canvas mode-'+(canEdit?mode:'preview')}><article className="pw-paper" {...(b?{style:{'--product':b.accent,'--product-tint':b.tint} as React.CSSProperties}:{})}>
-    <header className="pw-paper-title">{b&&<img src={b.logo} alt="" width={46} height={46}/>}<div>{mode==='edit'||!editable?<input aria-label={lang==='fr'?'Titre français':'Titre anglais'} className="pe-title" value={lang==='fr'?meta.titleFr:meta.titleEn} placeholder={lang==='fr'?'Titre de la page':'Page title (English)'} onChange={e=>{setMeta(m=>lang==='fr'?{...m,titleFr:e.target.value}:{...m,titleEn:e.target.value});setDirty(true)}} disabled={!editable||blocked}/>:<h1>{displayTitle}</h1>}</div></header>
+    <header className="pw-paper-title">{b&&<img src={b.logo} alt="" width={46} height={46}/>}<div>{mode==='edit'||!editable?<input aria-label={lang==='fr'?'Titre français':'Titre anglais'} className="pe-title" value={lang==='fr'?meta.titleFr:meta.titleEn} placeholder={lang==='fr'?'Titre de la page':'Page title (English)'} onChange={e=>{setMeta(m=>lang==='fr'?{...m,titleFr:e.target.value}:{...m,titleEn:e.target.value});setDirty(true)}} disabled={!editable||blocked||!recoveryReady||!!candidate||compareOpen}/>:<h1>{displayTitle}</h1>}</div></header>
     {editable&&mode==='edit'&&<div className="pw-paper-tools"><button type="button" className="be-add" disabled={blocked||remoteChanged||!contentHistory.past.length} onClick={()=>historyStep('undo')}><Undo2 size={16}/>Annuler une modification</button><button type="button" className="be-add" disabled={blocked||remoteChanged||!contentHistory.future.length} onClick={()=>historyStep('redo')}><Redo2 size={16}/>Rétablir une modification</button><button type="button" className="be-add" disabled={blocked||blocks.length>=300||(lang==='en'&&!en.length&&fr.length>=300)} onClick={()=>insertAsset('image')}><ImagePlus size={16}/>Ajouter une photo</button><button type="button" className="be-add" disabled={blocked||!uploadEnabled||blocks.length>=300||(lang==='en'&&!en.length&&fr.length>=300)} onClick={()=>insertAsset('document')}><FileText size={16}/>Importer un document</button><span>+ ou / pour ajouter un bloc</span></div>}
-    {mode!=='preview'&&editable&&<div className="pe-edit">{lang==='en'&&en.length===0?<div className="be-empty">Pas encore de version anglaise : la version française sera utilisée.<div className="pw-translate"><button type="button" className="be-add" disabled={blocked} onClick={()=>{changeContent({...historyRef.current.present,en:structuredClone(fr).map(x=>({...x,id:newId()}))})}}>Copier le français</button><button type="button" className="be-add" disabled={blocked} onClick={()=>{changeContent({...historyRef.current.present,en:[emptyBlock('paragraph')]})}}>Traduire depuis une page vierge</button></div></div>:<fieldset className="pe-fieldset" disabled={blocked}><BlockEditor lang={lang} onUploadDocument={uploadEnabled&&!blocked?id=>setDocTarget({id,lang}):undefined} renderDocumentUpload={id=><>{docTarget?.id===id&&docTarget.lang===lang&&uploadEnabled?<div className="pw-inline-upload"><div className="pw-upload-head"><span>Importer dans ce bloc</span><button className="be-add" type="button" disabled={docBusy} onClick={()=>setDocTarget(null)}>Fermer</button></div><DocumentUpload roomId={roomId} compact initialCategory={meta.category} initialLanguage={lang} onBusyChange={setDocBusy} onUploaded={attachDocument}/></div>:null}{docNotice&&noticeBlock===id&&<div role="status" className="pe-notice"><span>{docNotice}</span>{goDocuments&&<button type="button" className="be-add" disabled={blocked} onClick={async()=>{if(!dirty||await ask('Quitter sans enregistrer le brouillon ?'))goDocuments()}}>Bibliothèque</button>}</div>}</>} key={current+'-'+lang+'-'+(loaded.current.current===current?loaded.current.version??'new':'loading')} value={blocks} onChange={setBlocks} documents={documents} images={images} upload={upload}/></fieldset>}</div>}
+    {editable&&mode==='edit'&&copied&&<div className="pw-clipboard" role="group" aria-label="Presse-papiers de la salle"><span>{copied.blocks.length} bloc(s) copié(s) · {copied.lang.toUpperCase()}</span><button type="button" className="be-add" disabled={blocked||remoteChanged||blocks.length+copied.blocks.length>300} onClick={()=>pasteBlocks(blocks.length)}>Coller à la fin</button><button type="button" className="be-add" onClick={()=>{setClipboard(null);setClipboardNotice('')}}>Vider</button></div>}
+    {editable&&mode==='edit'&&clipboardNotice&&<p className="pw-clipboard-notice" role="status">{clipboardNotice}</p>}
+    {mode!=='preview'&&editable&&<div className="pe-edit">{lang==='en'&&en.length===0?<div className="be-empty">Pas encore de version anglaise : la version française sera utilisée.<div className="pw-translate"><button type="button" className="be-add" disabled={blocked} onClick={()=>{changeContent({...historyRef.current.present,en:structuredClone(fr).map(x=>({...x,id:newId()}))})}}>Copier le français</button><button type="button" className="be-add" disabled={blocked} onClick={()=>{changeContent({...historyRef.current.present,en:[emptyBlock('paragraph')]})}}>Traduire depuis une page vierge</button></div></div>:<fieldset className="pe-fieldset" disabled={blocked||!recoveryReady||!!candidate||compareOpen}><BlockEditor lang={lang} onCopyBlocks={remoteChanged?undefined:copyBlocks} pasteCount={copied?.blocks.length??0} onPasteBlocks={remoteChanged?undefined:pasteBlocks} onUploadDocument={uploadEnabled&&!blocked?id=>openDocumentTarget(id,lang):undefined} renderDocumentUpload={id=><>{docTarget?.id===id&&docTarget.lang===lang&&uploadEnabled?<div className="pw-inline-upload"><div className="pw-upload-head"><span>Importer dans ce bloc</span><button className="be-add" type="button" disabled={docBusy} onClick={()=>setDocTarget(null)}>Fermer</button></div><DocumentUpload roomId={roomId} compact initialCategory={meta.category} initialLanguage={lang} onBusyChange={setDocBusy} maxFiles={importCapacity} onUploaded={attachDocument} onBatchComplete={()=>{setDocTarget(null);importProgress.current=null}}/></div>:null}{docNotice&&noticeBlock===id&&<div role="status" className="pe-notice"><span>{docNotice}</span>{goDocuments&&<button type="button" className="be-add" disabled={blocked} onClick={async()=>{if(!dirty||await ask('Quitter sans enregistrer le brouillon ?'))goDocuments()}}>Bibliothèque</button>}</div>}</>} key={current+'-'+lang+'-'+(loaded.current.current===current?loaded.current.version??'new':'loading')} value={blocks} onChange={setBlocks} documents={documents} images={images} upload={upload}/></fieldset>}</div>}
     {(mode==='preview'||!editable)&&<div className="pe-preview"><p className="pe-preview-label"><Eye size={13}/>{remoteChanged?'Saisie locale non enregistrée':frozen?'Version à relire (non publiée)':'Aperçu investisseur'}</p><BlockView blocks={lang==='en'&&en.length?en:fr} lang={lang} documents={documents} images={images}/></div>}
     </article>
    </div>

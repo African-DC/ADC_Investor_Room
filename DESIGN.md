@@ -14,4 +14,14 @@ Block editing: visible per-block delete action, contextual section deletion boun
 
 Draft content history: up to 40 previous in-memory bilingual snapshots, redo cleared after a new edit, reset on loading a saved version/page. Native text editing shortcuts remain untouched; page-level buttons operate on blocks and their fields, not page metadata. Section move/duplicate preserves nested content and sibling hierarchy. No persistent local storage, new dependencies or permission changes.
 
+Batch editing: explicit selection mode with stable block IDs, select all, clear, move, duplicate, delete and copy in document order; deletion participates in the existing content undo stack. Internal clipboard is memory-only, scoped to mounted room/editor capability, cleared on room or capability change, never uses OS clipboard or storage. Paste before/after any block or at end, with fresh IDs and existing count/size bounds. Source language displayed; content is not translated. Copy does not copy document permissions or change the live revision.
+
+New page selection must only resolve to a saved section after an explicitly confirmed creation, not from stale form metadata on navigation. Regression: create, save, copy, open a blank destination, paste in place.
+
+Version history: on-demand inline panel, bounded list and selected text comparison against latest saved version, FR/EN switch, no full-room preload, no direct rollback publication. Restoring creates a fresh draft with provenance; dirty/frozen states block restore.
+
+Autosave: compact optional checkbox and live status near the existing Save command. Keep manual Save; server confirmation and refreshed revision must be distinguished from unsaved local input. Avoid repeating success toasts for automatic writes. Do not store confidential content in browser persistence.
+
+Editorial conflict comparison: use the version comparison layout, explicit accessible field radio choices, current server version visible, whole-language block selection, manual save only. No automatic overwrite.
+
 Long documents: optional compact heading outline with keyboard-focus navigation; direct single-block positioning by stable ID, separate from sibling-only section moves. All moves remain in the draft undo history. Removing a PDF block closes its inline importer without deleting the stored document. No changes to published content or access controls.
