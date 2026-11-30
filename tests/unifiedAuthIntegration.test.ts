@@ -205,7 +205,35 @@ it('upload retries are scoped to the authorized room and actor and commit only o
  expect([storageId,secondStorage]).toContain(mature.candidates[0].storageId)
  expect(mature.candidates[0].storageId).not.toBe(archived);expect(mature.candidates[0].storageId).not.toBe(extra)
  expect(await t.run(ctx=>ctx.db.system.get(mature.candidates[0].storageId))).not.toBeNull()
+ // Published-only index must not count archived/draft rows against the investor cap.
+ vi.stubEnv('ADC_CONVEX_PORTAL_ENABLED','true');vi.stubEnv('ADC_CONVEX_DOCUMENTS_ENABLED','true')
+ const readGrant=await t.run(async ctx=>{
+  await ctx.db.patch(roomId,{status:'published',ndaVersion:'fixture-nda',ndaTextFr:'Fixture',ndaTextEn:'Fixture'})
+  const d=(await ctx.db.get(first))!
+  await ctx.db.patch(d._id,{status:'published'})
+  await ctx.db.patch(d.currentVersionId!,{state:'published',scanStatus:'clean'})
+  for(let i=0;i<105;i++)await ctx.db.insert('documents',{roomId,titleFr:'Fixture '+i,titleEn:'Fixture '+i,category:'finance',status:i%2?'draft':'archived'})
+  await ctx.db.insert('documents',{roomId:otherRoom,titleFr:'Other room',titleEn:'Other room',category:'finance',status:'published',currentVersionId:d.currentVersionId})
+  await ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'room:read',effect:'allow'})
+  return ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'document:read',resourceId:first,effect:'allow'})
+ })
+ expect(await actor.query(api.documents.list,{roomId})).toEqual([])
+ await actor.mutation(api.portal.acceptNda,{roomId,version:'fixture-nda',accepted:true})
+ const expected=[{id:first,titleFr:'Rapport',titleEn:'Report',category:'finance',version:1,sizeBytes:bytes.length,download:false}]
+ expect(await actor.query(api.documents.list,{roomId})).toEqual(expected)
+ expect((await actor.query(api.admin.publishedPreview,{roomId}))?.documents).toEqual(expected)
+ expect(await actor.query(api.documents.list,{roomId:otherRoom})).toEqual([])
+ expect(await t.query(api.documents.list,{roomId})).toEqual([])
+ await t.run(ctx=>ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'document:read',resourceId:first,effect:'deny'}))
+ expect(await actor.query(api.documents.list,{roomId})).toEqual([])
+ await t.run(async ctx=>{
+  const denies=await ctx.db.query('accessGrants').withIndex('by_user_room',q=>q.eq('authUserId',sess.user.id).eq('roomId',roomId)).collect()
+  for(const deny of denies)if(deny.effect==='deny')await ctx.db.delete(deny._id)
+  await ctx.db.patch(readGrant,{revokedAt:Date.now()})
+ })
+ expect(await actor.query(api.documents.list,{roomId})).toEqual([])
  await t.mutation(internal.admin.revokeMembership,{roomId,authUserId:sess.user.id})
+ await expect(actor.query(api.admin.publishedPreview,{roomId})).rejects.toThrow()
  await expect(actor.mutation(api.documents.findUpload,meta)).rejects.toThrow()
 })
 

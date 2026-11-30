@@ -113,7 +113,7 @@ export async function readPublishedPreview(ctx:QueryCtx,roomId:Id<'rooms'>){
   if(projection&&version)sections.push({...projection,versionId:version._id,slug:section.slug,category:section.category,order:section.order})
  }
  const images=await imagesFor(ctx,roomId,sections.flatMap(s=>[...imageIdsIn(s.blocksFr),...imageIdsIn(s.blocksEn)]))
- const docs=await ctx.db.query('documents').withIndex('by_room',q=>q.eq('roomId',roomId)).take(101)
+ const docs=await ctx.db.query('documents').withIndex('by_room_status',q=>q.eq('roomId',roomId).eq('status','published')).take(101)
  if(docs.length>100)throw Error('Pagination required')
  const documents=[]
  for(const d of docs){
