@@ -70,7 +70,7 @@ const history=createServerFn({method:'GET'}).validator(z.object({roomId:z.string
  if(!bridge||!adminAllowed())return null
  try{return await bridge.fetchAuthQuery(api.crm.history,{roomId:data.roomId as Id<'rooms'>,profileId:data.profileId as Id<'investorProfiles'>})}catch{return null}
 })
-const documentPageInput=z.object({roomId:z.string().min(1).max(128),cursor:z.string().max(8192).nullable(),status:z.enum(['draft','published','archived']).optional(),category:z.string().max(40).optional(),search:z.string().max(180).optional(),ids:z.array(z.string().max(64)).max(50).optional()})
+const documentPageInput=z.object({roomId:z.string().min(1).max(128),cursor:z.string().max(8192).nullable(),status:z.enum(['draft','published','archived']).optional(),category:z.string().max(40).optional(),search:z.string().max(180).optional(),ids:z.array(z.string().max(64)).max(50).optional(),purpose:z.literal('finance').optional()})
 const documentPage=createServerFn({method:'POST'}).validator(documentPageInput).handler(async({data})=>{
  setResponseHeaders(new Headers(headers()))
  const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())throw Error('Unavailable')
