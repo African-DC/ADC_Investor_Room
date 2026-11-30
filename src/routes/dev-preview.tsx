@@ -52,6 +52,7 @@ function Preview(){
  const [data]=useState<Overview>(()=>state==='nda'?{...base,nda:{version:'NDA-2026-01',textFr:'Texte d’accord de confidentialité fictif pour la démonstration.\n\n'.repeat(8),textEn:'Demo NDA text.'}}:state==='noroom'?{...base,room:null,rooms:[],sections:[],documents:[]}:state==='empty'?{...base,sections:[],documents:[]}:base)
  const ok=async()=>({ok:true})
  if(state==='editor-workflow')return <EditorialFixture/>
+ if(state==='editor-history')return <EditorialHistoryFixture/>
  if(state==='live-convex-lifecycle')return <LifecycleFixture/>
  if(state==='admin-signin-required')return <AdminProblem problem="signin"/>
  if(state==='real'&&localData)return <InvestorRoom initial={{...base,name:'Investisseur Test',rooms:[{id:'r1',name:'Data Room ADC'}],room:{id:'r1',name:'Data Room ADC'},sections:localData,documents:[{id:'d1',titleFr:'Contrat attestant de la création de KLASSCI par ADC',titleEn:'KLASSCI creation agreement',category:'legal',version:1,sizeBytes:845000,download:false},{id:'d2',titleFr:'Statuts d’African Digit Consulting',titleEn:'Articles of association',category:'legal',version:2,sizeBytes:1320000,download:true},{id:'d3',titleFr:'Plan d’utilisation des fonds',titleEn:'Use of funds',category:'investment',version:1,sizeBytes:410000,download:true}]}} refresh={async()=>null} acceptNda={ok} questionRead={async()=>null} questionSend={ok} engagement={ok} intelligence={async()=>({status:'empty'} as never)}/>
@@ -92,4 +93,13 @@ function EditorialFixture(){
   onSuccess?.()
  }
  return <main style={{padding:16,minHeight:'100vh'}}><button type="button" onClick={()=>setReviewer(v=>!v)}>{reviewer?'Passer en auteur':'Passer en relecteur'}</button><PageEditor roomId="fixture-room" reviewers={[{id:'fixture-reviewer',name:'Relecteur fictif',self:reviewer},{id:'fixture-reviewer-2',name:'Autre relecteur fictif',self:false}]} sections={sections.map(s=>({...s,latest:s.latest?{...s.latest,own:!reviewer}:null}))} documents={[]} canEdit={!reviewer} canReview busy={false} run={run} uploadImage={async()=>null}/><OverlayHost/></main>
+}
+
+function EditorialHistoryFixture(){
+ const old={id:'fixture-v1',number:1,state:'published',titleFr:'Ancien titre fictif',titleEn:'Old title',bodyFr:'Ancien contenu fictif',bodyEn:'Old content',source:'Source initiale',own:false,blocksFr:null,blocksEn:null,reviewNote:null}
+ const newer={...old,id:'fixture-v2',number:2,state:'draft',titleFr:'Nouveau titre fictif',titleEn:'New title',bodyFr:'Nouveau contenu fictif',bodyEn:'New content',source:'Source récente',own:true}
+ const [latest,setLatest]=useState(newer),[canEdit,setCanEdit]=useState(true)
+ const section:EditorSection={id:'fixture-section',slug:'fixture-history',category:'company',order:1,published:true,publishedNumber:1,latest}
+ async function run(c:AdminCommand,onSuccess?:()=>void){if(c.kind!=='restoreVersion'||!canEdit||c.versionId!==old.id||c.expectedVersionId!==latest.id)return;setLatest({...old,id:'fixture-v3',number:3,state:'draft',own:true});onSuccess?.()}
+ return <main style={{padding:16,minHeight:'100vh'}}><button type="button" onClick={()=>setCanEdit(v=>!v)}>{canEdit?'Passer en lecture seule':'Passer en édition'}</button><PageEditor roomId="fixture-room" sections={[section]} documents={[]} canEdit={canEdit} canReview busy={false} run={run} uploadImage={async()=>null} loadHistory={async(id,_before,versionId)=>id!==section.id?null:{items:[latest,old].map(v=>({id:v.id,number:v.number,state:v.state,titleFr:v.titleFr,createdAt:Date.UTC(2026,10,30),publishedAt:v.id===old.id?Date.UTC(2026,10,30):null,live:v.id===old.id,latest:v.id===latest.id,restoredFromVersionId:v.number===3?old.id:null})),nextBefore:null,detail:versionId===old.id?old:versionId===latest.id?latest:null}}/><OverlayHost/></main>
 }
