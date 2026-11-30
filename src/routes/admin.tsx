@@ -71,9 +71,9 @@ const history=createServerFn({method:'GET'}).validator(z.object({roomId:z.string
  try{return await bridge.fetchAuthQuery(api.crm.history,{roomId:data.roomId as Id<'rooms'>,profileId:data.profileId as Id<'investorProfiles'>})}catch{return null}
 })
 const documentPageInput=z.object({roomId:z.string().min(1).max(128),cursor:z.string().max(8192).nullable(),status:z.enum(['draft','published','archived']).optional(),category:z.string().max(40).optional(),search:z.string().max(180).optional()})
-const documentPage=createServerFn({method:'GET'}).validator(documentPageInput).handler(async({data})=>{
+const documentPage=createServerFn({method:'POST'}).validator(documentPageInput).handler(async({data})=>{
  setResponseHeaders(new Headers(headers()))
- const bridge=getAuthBridge();if(!bridge||!adminAllowed())throw Error('Unavailable')
+ const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())throw Error('Unavailable')
  return await bridge.fetchAuthQuery(api.admin.documentPage,{...data,roomId:data.roomId as Id<'rooms'>})
 })
 const sectionHistory=createServerFn({method:'GET'}).validator(z.object({roomId:z.string().min(1).max(128),sectionId:z.string().min(1).max(128),before:z.number().int().positive().optional(),versionId:z.string().min(1).max(128).optional()})).handler(async({data})=>{

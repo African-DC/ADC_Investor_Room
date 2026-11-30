@@ -14,3 +14,10 @@ test('admin library searches beyond an empty lot and resets at mobile width',asy
  await expect(page.getByText('Document fictif',{exact:true})).toBeVisible()
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
 })
+
+test('partial document selectors do not offer complete-room presets',async({page})=>{
+ await page.goto('/dev-preview?state=admin-library#access')
+ await expect(page.getByText('Les profils couvrant tous les documents sont désactivés', {exact:false})).toBeVisible()
+ await expect(page.getByRole('button',{name:'Due diligence Toute la salle',exact:false})).toBeDisabled()
+ await expect(page.getByRole('button',{name:'Découverte Rubriques générales',exact:false})).toBeEnabled()
+})
