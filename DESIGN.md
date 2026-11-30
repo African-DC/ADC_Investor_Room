@@ -29,3 +29,5 @@ Long documents: optional compact heading outline with keyboard-focus navigation;
 Editorial notices: compact bell and unread count in the editorial workspace, expandable personal list with explicit confirmed read and page navigation; no global overlay, no investor exposure or automatic mail. Preserve dirty draft on navigation and show errors instead of false empty states.
 
 Scheduled publication uses the existing compact approval toolbar with explicitly labelled UTC date/time, pending status and cancel action. The current public version stays visible until actual publication; a blocked schedule is visible to editors without claiming success.
+
+Inline import stop action remains keyboard-accessible outside the disabled editing controls during batch work. Distinguish an uploaded-but-unattached PDF from failed upload; retain confirmed IDs for attachment-only retry without a false completion.

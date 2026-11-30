@@ -81,3 +81,41 @@ for(const width of [320,1440])test('inline batch retains confirmed PDFs and retr
  await expect(page.locator('[data-document-id="batch-first"] .bk-doc')).toContainText('Financial statements 2026')
  await expect(page.locator('[data-document-id="batch-second"] .bk-doc')).toContainText('Technical report')
 })
+
+test('inline batch can stop after the current file and resume without duplicate upload',async({page})=>{
+ test.setTimeout(90000)
+ let count=0,release!:()=>void
+ const gate=new Promise<void>(resolve=>{release=resolve})
+ await page.route('**/api/documents/upload?roomId=*',async route=>{
+  const id=++count
+  if(id===1)await gate
+  await route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({ok:true,documentId:'stop-batch-'+id})})
+ })
+ await page.goto('/dev-preview?state=admin#pages')
+ await page.getByRole('button',{name:'Importer un document',exact:true}).click()
+ await page.getByLabel('Choisir des fichiers PDF').setInputFiles([pdf('États_financiers_2026.pdf'),pdf('Rapport technique.pdf')])
+ try{
+  await page.getByRole('button',{name:'Importer et joindre le lot (2)',exact:true}).click()
+  await expect.poll(()=>count).toBe(1)
+  await page.getByRole('button',{name:'Arrêter après le fichier',exact:true}).click()
+ }finally{release()}
+ await expect(page.getByText('Import interrompu après le fichier en cours.',{exact:false})).toBeVisible()
+ expect(count).toBe(1)
+ await expect(page.locator('[data-document-id="stop-batch-1"] .bk-doc')).toBeVisible()
+ await page.getByRole('button',{name:'Importer et joindre',exact:true}).click()
+ await expect(page.locator('[data-document-id="stop-batch-2"] .bk-doc')).toBeVisible()
+ expect(count).toBe(2)
+})
+
+test('confirmed upload retries attachment without sending the PDF again',async({page})=>{
+ let count=0
+ await page.route('**/api/documents/upload?roomId=*',async route=>{count++;await route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({ok:true,documentId:'attachment-retry-fixture'})})})
+ await page.goto('/dev-preview?state=editor-attachment-retry')
+ await page.getByLabel('Choisir des fichiers PDF').setInputFiles(pdf('Rapport technique.pdf'))
+ await page.getByRole('button',{name:'Importer et joindre',exact:true}).click()
+ await expect(page.getByText('Enregistré, non joint',{exact:false})).toBeVisible()
+ await expect(page.getByText('Rattachements : 1 · Lot non terminé')).toBeVisible()
+ await page.getByRole('button',{name:'Réessayer le rattachement'}).click()
+ await expect(page.getByText('Rattachements : 2 · Lot terminé')).toBeVisible()
+ expect(count).toBe(1)
+})
