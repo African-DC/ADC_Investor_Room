@@ -15,7 +15,7 @@ it('checks exact room, published version, section ACL, NDA and quota without per
  const a={roomId,slug:'fixture',category:'company',order:1,titleFr:'Projet fixture',titleEn:'Fixture project',bodyFr:'Projet alpha publié',bodyEn:'Published alpha project',source:'fixture',operatorId:'author'}
  const version=await t.mutation(internal.stagingCms.draft,a)
  const sectionId=await t.run(async ctx=>{const v=await ctx.db.get(version);if(!v)throw Error('fixture');return v.sectionId})
- const publish=async(id:typeof version)=>{await t.mutation(internal.stagingCms.submit,{versionId:id,operatorId:'author'});await t.mutation(internal.stagingCms.publish,{versionId:id,operatorId:'reviewer'})}
+ const publish=async(id:typeof version)=>{await t.mutation(internal.stagingCms.submit,{versionId:id,operatorId:'author'});await t.mutation(internal.stagingCms.reviewDecision,{versionId:id,operatorId:'reviewer',action:'approve'});await t.mutation(internal.stagingCms.publish,{versionId:id,operatorId:'reviewer'})}
  await publish(version)
  const user='fixture-investor'
  const read=()=>t.run(ctx=>retrieveForIdentity(ctx,roomId,user,'alpha','fr',false))

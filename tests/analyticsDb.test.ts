@@ -14,6 +14,7 @@ it('requires consent, deduplicates, rejects unrelated sections and respects revo
  const version=await t.mutation(internal.stagingCms.draft,{roomId,slug:'fixture',category:'company',order:1,titleFr:'Fixture',titleEn:'Fixture',bodyFr:'Fixture',bodyEn:'Fixture',source:'fixture',operatorId:'author'})
  const sectionId=await t.run(async ctx=>{const v=await ctx.db.get(version);if(!v)throw Error('Fixture');return v.sectionId})
  await t.mutation(internal.stagingCms.submit,{versionId:version,operatorId:'author'})
+ await t.mutation(internal.stagingCms.reviewDecision,{versionId:version,operatorId:'reviewer',action:'approve'})
  await t.mutation(internal.stagingCms.publish,{versionId:version,operatorId:'reviewer'})
  const actor='fixture-user',a={roomId,sectionId,actor}
  const events=()=>t.run(ctx=>ctx.db.query('engagement').collect())

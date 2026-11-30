@@ -67,6 +67,7 @@ export function AdminRoom({initial,reload,touch,command,history,questionRead,tec
     if(result.reason==='connection-pending'){toast.error('Connexion en cours',{description:'Votre saisie est conservée. Réessayez lorsque la connexion est établie.'});return}
     if(result.reason==='mfa-required'||result.reason==='unauthenticated'){setData(null);return}
     if(result.reason==='room-name-used'){toast.error('Ce nom de salle est déjà utilisé',{description:'Choisissez un nom différent.'});return}
+    if(result.reason==='page-conflict'||result.reason==='page-locked'){toast.error('Version modifiée ou verrouillée',{description:'Votre saisie est conservée. Actualisez les données avant de réessayer.'});return}
     if(result.reason==='team-conflict'){toast.error('Droits modifiés entre-temps',{description:'Annulez la modification et actualisez l’équipe avant de recommencer.'});return}
     if(result.reason==='team-delegation'){toast.error('Droit non délégable',{description:'Un administrateur doit posséder le droit qu’il souhaite modifier.'});return}
     if(result.reason==='missing-function'){toast.error('Mise à jour du serveur nécessaire',{description:'L’action n’a pas été confirmée. Contactez ADC.'});return}

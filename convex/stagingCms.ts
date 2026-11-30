@@ -48,6 +48,7 @@ export const draft=internalMutation({args:{roomId:v.id('rooms'),slug:v.string(),
  if(!section){const id=await ctx.db.insert('sections',{roomId:a.roomId,slug,category:a.category,order:a.order});section=await ctx.db.get(id)}
  if(!section||section.category!==a.category||section.order!==a.order)throw new Error('Section metadata cannot change through draft')
  const latest=section.latestVersionId?await ctx.db.get(section.latestVersionId):null
+ if(section.latestVersionId&&(!latest||latest.sectionId!==section._id||latest.roomId!==a.roomId))throw Error('Invalid version')
  if(a.expectedVersionId!==undefined&&(latest?._id??null)!==a.expectedVersionId)throw Error('Version conflict')
  if(latest?.state==='review'||latest?.state==='approved')throw Error('Withdraw review before editing')
  const id=await ctx.db.insert('sectionVersions',{sectionId:section._id,roomId:a.roomId,version:(latest?.version??0)+1,titleFr:text(a.titleFr,180),titleEn:text(a.titleEn,180),bodyFr:text(bf?blocksToText(bf)||a.bodyFr:a.bodyFr,40000),bodyEn:text(be?blocksToText(be)||a.bodyEn:a.bodyEn,40000),blocksFr:bf?JSON.stringify(bf):undefined,blocksEn:be?JSON.stringify(be):undefined,source:text(a.source,2000),authorId:actor,state:'draft',createdAt:Date.now()})
@@ -58,7 +59,7 @@ export const draft=internalMutation({args:{roomId:v.id('rooms'),slug:v.string(),
 export const submit=internalMutation({args:{versionId:v.id('sectionVersions'),operatorId:v.string()},handler:async(ctx,a)=>{
  staging();const actor=text(a.operatorId,200),version=await ctx.db.get(a.versionId)
  if(!version||version.state!=='draft'||version.authorId!==actor)throw new Error('Invalid transition')
- const section=await ctx.db.get(version.sectionId);if(section?.latestVersionId!==version._id)throw new Error('Not current draft')
+ const section=await ctx.db.get(version.sectionId);if(!section||section.roomId!==version.roomId||section.latestVersionId!==version._id)throw new Error('Not current draft')
  await ctx.db.patch(version._id,{state:'review'});await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.section.submitted',resourceId:version._id,at:Date.now()})
 }})
 export const reviewDecision=internalMutation({args:{versionId:v.id('sectionVersions'),operatorId:v.string(),action:v.union(v.literal('approve'),v.literal('changes'),v.literal('withdraw')),note:v.optional(v.string())},handler:async(ctx,a)=>{

@@ -107,7 +107,7 @@ export const revoke=mutation({args:{roomId:v.id('rooms'),grantId:v.id('accessGra
  if(!grant||grant.roomId!==a.roomId)throw new Error('Unavailable')
  await ctx.runMutation(internal.stagingCms.revoke,{grantId:a.grantId,operatorId:user._id});return {ok:true}
 }})
-export const draft=mutation({args:{roomId:v.id('rooms'),slug:v.string(),category:v.string(),order:v.number(),titleFr:v.string(),titleEn:v.string(),bodyFr:v.string(),bodyEn:v.string(),blocksFr:v.optional(v.string()),blocksEn:v.optional(v.string()),source:v.string(),expectedVersionId:v.optional(v.union(v.id('sectionVersions'),v.null()))},handler:async(ctx,a):Promise<Id<'sectionVersions'>>=>{
+export const draft=mutation({args:{roomId:v.id('rooms'),slug:v.string(),category:v.string(),order:v.number(),titleFr:v.string(),titleEn:v.string(),bodyFr:v.string(),bodyEn:v.string(),blocksFr:v.optional(v.string()),blocksEn:v.optional(v.string()),source:v.string(),expectedVersionId:v.union(v.id('sectionVersions'),v.null())},handler:async(ctx,a):Promise<Id<'sectionVersions'>>=>{
  const {user}=await admin(ctx,a.roomId,'content:edit')
  return await ctx.runMutation(internal.stagingCms.draft,{...a,operatorId:user._id})
 }})
@@ -136,9 +136,11 @@ export const grantDocument=mutation({args:{roomId:v.id('rooms'),profileId:v.id('
  return await ctx.runMutation(internal.documents.grant,{roomId:a.roomId,documentId:a.documentId,authUserId:profile.authUserId,capability:a.capability,effect:a.effect,expiresAt:a.expiresAt,operatorId:user._id})
 }})
 
-export const technicalAccess=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>{
+export const technicalAccess=query({args:{roomId:v.id('rooms'),slug:v.optional(v.string())},handler:async(ctx,a)=>{
  const {membership}=await admin(ctx,a.roomId,'technical:read')
- return {canDraft:membership.capabilities.includes('content:edit')}
+ const canDraft=membership.capabilities.includes('content:edit')
+ const section=canDraft&&a.slug?await ctx.db.query('sections').withIndex('by_room_slug',q=>q.eq('roomId',a.roomId).eq('slug',a.slug!)).unique():null
+ return {canDraft,expectedVersionId:section?.latestVersionId??null}
 }})
 
 // Room lifecycle: identity and MFA are verified by the public wrappers; a creator cannot escalate its source membership.

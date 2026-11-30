@@ -82,7 +82,7 @@ const technical=createServerFn({method:'POST'}).validator(z.object({roomId:z.str
  if(!bridge||!origin||getRequestHeader('origin')!==origin||!adminAllowed()||process.env.ADC_GITHUB_REPORTING_ENABLED!=='true')return null
  const roomId=data.roomId as Id<'rooms'>
  try{
-  const rights=await bridge.fetchAuthQuery(api.admin.technicalAccess,{roomId})
+  const rights=await bridge.fetchAuthQuery(api.admin.technicalAccess,{roomId,slug:data.draft?'technical-'+data.key:undefined})
   if(data.draft&&!rights.canDraft)return null
   const target=targetsFor(process.env.ADC_GITHUB_TARGETS,roomId).find(t=>t.key===data.key)
   if(!target)return null
@@ -90,7 +90,7 @@ const technical=createServerFn({method:'POST'}).validator(z.object({roomId:z.str
   const current=await bridge.fetchAuthQuery(api.admin.technicalAccess,{roomId})
   if(data.draft){
    if(!current.canDraft)return null
-   await bridge.fetchAuthMutation(api.admin.draft,{roomId,slug:'technical-'+target.key,category:'technology',order:target.order,...draftText(snapshot),source:'GitHub REST metadata · '+target.repo+' · '+snapshot.observedAt+' · latest release and up to 30 recently updated closed PRs'})
+   await bridge.fetchAuthMutation(api.admin.draft,{roomId,slug:'technical-'+target.key,category:'technology',order:target.order,...draftText(snapshot),expectedVersionId:rights.expectedVersionId,source:'GitHub REST metadata · '+target.repo+' · '+snapshot.observedAt+' · latest release and up to 30 recently updated closed PRs'})
   }
   return {snapshot,drafted:data.draft}
  }catch{return null}

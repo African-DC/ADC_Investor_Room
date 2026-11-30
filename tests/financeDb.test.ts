@@ -15,6 +15,7 @@ it('requires evidence, separates review, replaces exact snapshot and respects se
  const version=await t.mutation(internal.stagingCms.draft,{roomId,slug:'finance',category:'finance',order:1,titleFr:'Fixture',titleEn:'Fixture',bodyFr:'Fixture',bodyEn:'Fixture',source:'fixture',operatorId:'author'})
  const sectionId=await t.run(async ctx=>{const v=await ctx.db.get(version);if(!v)throw Error('fixture');return v.sectionId})
  await t.mutation(internal.stagingCms.submit,{versionId:version,operatorId:'author'})
+ await t.mutation(internal.stagingCms.reviewDecision,{versionId:version,operatorId:'reviewer',action:'approve'})
  await t.mutation(internal.stagingCms.publish,{versionId:version,operatorId:'reviewer'})
  const file=await storePdf(t)
  const documentId=await t.mutation(internal.documents.registerDraft,{roomId,titleFr:'Fixture',titleEn:'Fixture',category:'finance',...file,operatorId:'author'})
