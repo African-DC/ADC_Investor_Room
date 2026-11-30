@@ -1,5 +1,5 @@
 import { createFileRoute,notFound } from '@tanstack/react-router'
-import { StrictMode,useEffect,useState } from 'react'
+import { StrictMode,useEffect,useState,useRef } from 'react'
 import {useConvex} from 'convex/react'
 import {LiveConvex} from '../lib/LiveConvex'
 import { InvestorRoom } from '../features/portal/InvestorRoom'
@@ -50,6 +50,7 @@ const localData=Object.values(import.meta.glob('../../.preview-data/sections.jso
 export const Route=createFileRoute('/dev-preview')({beforeLoad:()=>{if(!import.meta.env.DEV)throw notFound()},validateSearch:(s:Record<string,unknown>)=>({state:typeof s.state==='string'?s.state:'room'}),component:Preview})
 function Preview(){
  const {state}=Route.useSearch()
+ const libraryRevoked=useRef(false)
  const [data]=useState<Overview>(()=>state==='nda'?{...base,nda:{version:'NDA-2026-01',textFr:'Texte d’accord de confidentialité fictif pour la démonstration.\n\n'.repeat(8),textEn:'Demo NDA text.'}}:state==='noroom'?{...base,room:null,rooms:[],sections:[],documents:[]}:state==='empty'?{...base,sections:[],documents:[]}:base)
  const ok=async()=>({ok:true})
  if(state==='editor-workflow')return <EditorialFixture/>
@@ -67,7 +68,7 @@ function Preview(){
  if(state==='library-pagination'){
   const late={...base.documents[0],id:'late',titleFr:'PDF de fin de bibliothèque',titleEn:'Late library PDF'}
   const sample:Overview={...base,documents:[base.documents[0]],documentPage:{cursor:'page2',done:false},sections:[{...base.sections[0],blocksFr:JSON.stringify([{id:'late0001',type:'document',documentId:'late',caption:'Référence indépendante'}])}]}
-  return <InvestorRoom initial={sample} refresh={async()=>({...sample,documentPage:{cursor:null,done:true}})} loadDocuments={async(_room,cursor)=>cursor==='page2'?{items:[],cursor:'page3',done:false}:{items:[late],cursor:null,done:true}} resolveDocuments={async(_room,ids)=>ids.includes('late')?[late]:[]} acceptNda={ok} questionRead={async()=>null} questionSend={ok} engagement={ok} intelligence={async()=>({status:'unavailable',sources:[]})}/>
+  return <InvestorRoom initial={sample} refresh={async()=>{libraryRevoked.current=true;return {...sample,documentPage:{cursor:null,done:true}}}} loadDocuments={async(_room,cursor)=>libraryRevoked.current?{items:[],cursor:null,done:true}:cursor==='page2'?{items:[],cursor:'page3',done:false}:{items:[late],cursor:null,done:true}} resolveDocuments={async(_room,ids)=>!libraryRevoked.current&&ids.includes('late')?[late]:[]} acceptNda={ok} questionRead={async()=>null} questionSend={ok} engagement={ok} intelligence={async()=>({status:'unavailable',sources:[]})}/>
  }
  return <InvestorRoom initial={data} refresh={async()=>data} acceptNda={ok} questionRead={async()=>null} questionSend={ok} engagement={ok} intelligence={async()=>({status:'empty'} as never)}/>
 }

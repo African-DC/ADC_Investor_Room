@@ -91,23 +91,24 @@ export function InvestorRoom({initial,refresh,acceptNda,questionRead,questionSen
   const resolver=resolveRef.current,base=data,section=selected.id
   const refs=[...new Set((safeBlocks(lang==='fr'?selected.blocksFr:selected.blocksEn??selected.blocksFr)??[]).flatMap(b=>b.type==='document'&&b.documentId?[b.documentId]:[]))]
   let alive=true
-  const token=sequence.current
+  // The overview identity and effect cleanup invalidate obsolete resolutions. A failed refresh alone must not strand a section in its loading state.
   async function resolve(){
    try{
     const items:DocumentItem[]=[]
     for(let i=0;i<refs.length;i+=100){
      const batch=await resolver(roomId!,refs.slice(i,i+100))
-     if(!alive||token!==sequence.current)return
+     if(!alive)return
      items.push(...batch)
     }
-    if(alive&&token===sequence.current)setEmbedded({base,section,locale:lang,items,failed:false})
-   }catch{if(alive&&token===sequence.current)setEmbedded({base,section,locale:lang,items:[],failed:true})}
+    if(alive)setEmbedded({base,section,locale:lang,items,failed:false})
+   }catch{if(alive)setEmbedded({base,section,locale:lang,items:[],failed:true})}
   }
   void resolve()
   return ()=>{alive=false}
  },[data,roomId,selected,lang,canResolve,resolveAttempt])
  const sectionResult=embedded?.base===data&&embedded.section===selected?.id&&embedded.locale===lang?embedded:null
  const sectionDocuments=canResolve?sectionResult?.items??[]:documents
+ const checkingReferences=canResolve&&!sectionResult&&!!selected&&(safeBlocks(lang==='fr'?selected.blocksFr:selected.blocksEn??selected.blocksFr)??[]).some(b=>b.type==='document'&&!!b.documentId)
  const selectedDocument=(selected?sectionDocuments:documents).find(d=>d.id===activeDocument)
  async function reload(){setBusy(true);setError(false);const token=++sequence.current;try{const next=await refresh(roomId);if(token===sequence.current){if(next)verifiedAt.current=Date.now();setData(next)}}catch{if(token===sequence.current)setError(true)}finally{setBusy(false)}}
  async function approve(){if(!data?.nda||!roomId||!agreed)return;setBusy(true);setError(false);sequence.current++;try{const r=await acceptNda(roomId,data.nda.version);if(!r.ok)throw new Error('Denied');const token=++sequence.current;const next=await refresh(roomId);if(token===sequence.current){if(next)verifiedAt.current=Date.now();setData(next)};setAgreedVersion(null)}catch{setError(true)}finally{setBusy(false)}}
@@ -146,6 +147,7 @@ export function InvestorRoom({initial,refresh,acceptNda,questionRead,questionSen
      <button className="dr-back" onClick={()=>go(null)}><ArrowLeft size={15}/>{t.overview}</button>
      <header className="dr-article-head">{brandFor(selected.slug)?<img className="dr-article-logo" src={brandFor(selected.slug)!.logo} alt="" width={84} height={84}/>:<span className="dr-article-icon">{(()=>{const I=categoryIcon(selected.category);return <I size={30}/>})()}</span>}<div><p className="journey-kicker">{categoryLabel(selected.category,lang)}</p><h1>{title(selected)}</h1><p className="dr-muted">{t.published} {date(selected.publishedAt)}</p></div></header>
      {(()=>{const blocks=safeBlocks(lang==='fr'?selected.blocksFr:selected.blocksEn??selected.blocksFr);return blocks?<DeferredPanel lang={lang}><BlockView blocks={blocks} lang={lang} documents={sectionDocuments} images={data.images??{}} openDocument={adminPreview?undefined:id=>setActiveDocument(id)}/></DeferredPanel>:<div className="dr-prose">{body(selected)}</div>})()}
+     {checkingReferences&&<p className="dr-muted" role="status">{fr?'Vérification des documents…':'Checking documents…'}</p>}
      {canResolve&&sectionResult?.failed&&<p className="dr-alert" role="alert">{fr?'Impossible de vérifier les PDF de cette rubrique.':'Unable to verify the PDFs in this section.'} <button className="dr-btn" onClick={()=>retryResolve(n=>n+1)}>{t.refresh}</button></p>}
      {selectedDocument&&data.room&&<DeferredPanel lang={lang}><PdfReader key={selectedDocument.id+'-'+selectedDocument.version} roomId={data.room.id} documentId={selectedDocument.id} title={fr?selectedDocument.titleFr:selectedDocument.titleEn} viewer={data.name} lang={lang} onClose={()=>setActiveDocument(null)}/></DeferredPanel>}
      {data.metrics.some(m=>m.sectionId===selected.id)&&<DeferredPanel lang={lang}><FinanceView metrics={data.metrics.filter(m=>m.sectionId===selected.id)} lang={lang}/></DeferredPanel>}
