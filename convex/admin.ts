@@ -10,6 +10,8 @@ import { v } from 'convex/values'
 import { requireMfa } from './mfa'
 import { imagesFor,imageIdsIn } from './media'
 import { currentPublication } from './lib/roomPolicy'
+import { parseBlocks } from '../src/features/blocks/schema'
+import { z } from 'zod'
 import { MAX_UPLOAD } from '../src/features/documents/uploadRules'
 const cap=v.union(v.literal('investors:read'),v.literal('access:manage'),v.literal('content:edit'),v.literal('content:review'),v.literal('finance:edit'),v.literal('finance:review'),v.literal('crm:read'),v.literal('crm:edit'),v.literal('qa:read'),v.literal('qa:reply'),v.literal('analytics:read'),v.literal('technical:read'))
 function enabled(){return process.env.ADC_STAGING_ADMIN_UI==='true'&&process.env.ADC_STAGING_CMS==='true'}
@@ -234,4 +236,45 @@ export const updateRoom=mutation({args:{roomId:v.id('rooms'),name:v.string(),des
  await ctx.db.patch(room._id,{name,description})
  await ctx.db.insert('auditLogs',{actorId:user._id,event:'room.settings_updated',resourceId:room._id,at:Date.now()})
  return {id:room._id,name,description,status:room.status}
+}})
+
+const recoveryTtl=7*86400000
+const recoveryPayload=z.object({titleFr:z.string().max(180),titleEn:z.string().max(180),source:z.string().max(2000),blocksFr:z.string().max(250000),blocksEn:z.string().max(250000)}).strict()
+async function recoveryScope(ctx:QueryCtx|MutationCtx,roomId:Id<'rooms'>,sectionId:Id<'sections'>){
+ const {user}=await admin(ctx,roomId,'content:edit')
+ const section=await ctx.db.get(sectionId),room=await ctx.db.get(roomId)
+ if(!section||section.roomId!==roomId||!room||room.status==='archived'||!section.latestVersionId)throw Error('Unavailable')
+ const latest=await ctx.db.get(section.latestVersionId)
+ if(!latest||latest.roomId!==roomId||latest.sectionId!==sectionId||latest.state==='review'||latest.state==='approved')throw Error('Unavailable')
+ const row=await ctx.db.query('editorialRecovery').withIndex('by_author_section',q=>q.eq('authorId',user._id).eq('sectionId',sectionId)).unique()
+ if(row&&row.roomId!==roomId)throw Error('Unavailable')
+ return {user,latest,row}
+}
+export const recoveryRead=query({args:{roomId:v.id('rooms'),sectionId:v.id('sections')},handler:async(ctx,a)=>{
+ const {latest,row}=await recoveryScope(ctx,a.roomId,a.sectionId)
+ return row&&row.expiresAt>Date.now()&&row.baseVersionId===latest._id?{payload:row.payload,updatedAt:row.updatedAt,baseVersionId:row.baseVersionId}:null
+}})
+export const recoveryWrite=mutation({args:{roomId:v.id('rooms'),sectionId:v.id('sections'),baseVersionId:v.id('sectionVersions'),payload:v.string(),expectedUpdatedAt:v.union(v.number(),v.null())},handler:async(ctx,a)=>{
+ const {user,latest,row}=await recoveryScope(ctx,a.roomId,a.sectionId)
+ if(latest._id!==a.baseVersionId||a.payload.length>510000)throw Error('Version conflict')
+ const now=Date.now(),active=row&&row.expiresAt>now&&row.baseVersionId===latest._id?row:null
+ if((active?.updatedAt??null)!==a.expectedUpdatedAt)throw Error('Recovery conflict')
+ const input=recoveryPayload.parse(JSON.parse(a.payload))
+ const fr=parseBlocks(input.blocksFr),en=parseBlocks(input.blocksEn)
+ if(!fr||!en)throw Error('Invalid recovery')
+ for(const block of [...fr,...en])if(block.type==='document'&&block.documentId){const id=ctx.db.normalizeId('documents',block.documentId),doc=id?await ctx.db.get(id):null;if(!doc||doc.roomId!==a.roomId)throw Error('Invalid document reference')}
+ const updatedAt=Math.max(now,(row?.updatedAt??0)+1)
+ const fields={roomId:a.roomId,sectionId:a.sectionId,authorId:user._id,baseVersionId:a.baseVersionId,payload:JSON.stringify({...input,blocksFr:JSON.stringify(fr),blocksEn:JSON.stringify(en)}),updatedAt,expiresAt:now+recoveryTtl}
+ if(row)await ctx.db.patch(row._id,fields);else await ctx.db.insert('editorialRecovery',fields)
+ return {updatedAt}
+}})
+export const recoveryDiscard=mutation({args:{roomId:v.id('rooms'),sectionId:v.id('sections'),updatedAt:v.number()},handler:async(ctx,a)=>{
+ const {row}=await recoveryScope(ctx,a.roomId,a.sectionId)
+ if(!row||row.updatedAt!==a.updatedAt)return false
+ await ctx.db.delete(row._id);return true
+}})
+export const purgeRecovery=internalMutation({args:{},handler:async(ctx)=>{
+ const rows=await ctx.db.query('editorialRecovery').withIndex('by_expiry',q=>q.lte('expiresAt',Date.now())).take(100)
+ for(const row of rows)await ctx.db.delete(row._id)
+ return rows.length
 }})

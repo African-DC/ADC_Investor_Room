@@ -103,6 +103,24 @@ const technical=createServerFn({method:'POST'}).validator(z.object({roomId:z.str
 })
 const mfaCode=z.object({code:z.string().trim().min(6).max(12)})
 const sameOrigin=()=>{const origin=process.env.ADC_APP_ORIGIN;return !!origin&&getRequestHeader('origin')===origin}
+
+const recoveryKey=z.object({roomId:z.string().min(1).max(128),sectionId:z.string().min(1).max(128)})
+const recoveryRead=createServerFn({method:'GET'}).validator(recoveryKey).handler(async({data})=>{
+ setResponseHeaders(new Headers(headers()))
+ const bridge=getAuthBridge();if(!bridge||!adminAllowed())throw Error('Unavailable')
+ return bridge.fetchAuthQuery(api.admin.recoveryRead,{roomId:data.roomId as Id<'rooms'>,sectionId:data.sectionId as Id<'sections'>})
+})
+const recoveryWrite=createServerFn({method:'POST'}).validator(recoveryKey.extend({baseVersionId:z.string().min(1).max(128),payload:z.string().max(510000),expectedUpdatedAt:z.number().finite().nullable()})).handler(async({data})=>{
+ setResponseHeaders(new Headers(headers()))
+ const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())throw Error('Unavailable')
+ return bridge.fetchAuthMutation(api.admin.recoveryWrite,{...data,roomId:data.roomId as Id<'rooms'>,sectionId:data.sectionId as Id<'sections'>,baseVersionId:data.baseVersionId as Id<'sectionVersions'>})
+})
+const recoveryDiscard=createServerFn({method:'POST'}).validator(recoveryKey.extend({updatedAt:z.number().finite()})).handler(async({data})=>{
+ setResponseHeaders(new Headers(headers()))
+ const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())throw Error('Unavailable')
+ return bridge.fetchAuthMutation(api.admin.recoveryDiscard,{...data,roomId:data.roomId as Id<'rooms'>,sectionId:data.sectionId as Id<'sections'>})
+})
+
 const mfaBegin=createServerFn({method:'POST'}).handler(async()=>{
  setResponseHeaders(new Headers(headers()))
  const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())return null
@@ -164,7 +182,7 @@ const touch=createServerFn({method:'POST'}).handler(async()=>{
 export const Route=createFileRoute('/admin')({headers,validateSearch:search,beforeLoad:async({search})=>{
  const state=await load({data:search});if(!state)throw redirect({to:'/connexion',search:{next:'/admin'}});return {state}
 },component:Page})
-function Page(){const {state}=Route.useRouteContext();if(state.problem)return <AdminProblem problem={state.problem}/>;if(state.mfa)return <DeferredPanel><MfaGate status={state.mfa} begin={()=>mfaBegin()} confirm={code=>mfaConfirm({data:{code}})} verify={code=>mfaVerify({data:{code}})}/></DeferredPanel>;return <DeferredPanel><AdminTransport uploadImage={f=>uploadImage({data:{...f,roomId:state.dashboard.room.id}})} reviewUrl={documentId=>reviewUrl({data:{roomId:state.dashboard.room.id,documentId}})} createLink={d=>createLink({data:{...d,roomId:state.dashboard.room.id}})} key={state.dashboard.room.id} initial={state} verifySession={()=>verifySession({data:{roomId:state.dashboard.room.id}})} touch={()=>touch()} reload={async()=>{const next=await load({data:{roomId:state.dashboard.room.id}});if(next?.problem==='throttled')throw Error('rate-limit');if(next?.problem==='unavailable')throw Error('Temporary refresh failure');return next&&!next.mfa&&!next.problem?next:null}} command={data=>command({data})} sectionHistory={(sectionId,before,versionId)=>sectionHistory({data:{roomId:state.dashboard.room.id,sectionId,before,versionId}})} history={profileId=>history({data:{roomId:state.dashboard.room.id,profileId}})} questionRead={questionId=>questionRead({data:{roomId:state.dashboard.room.id,questionId}})} technical={(key,draft)=>technical({data:{roomId:state.dashboard.room.id,key,draft}})}/></DeferredPanel>}
+function Page(){const {state}=Route.useRouteContext();if(state.problem)return <AdminProblem problem={state.problem}/>;if(state.mfa)return <DeferredPanel><MfaGate status={state.mfa} begin={()=>mfaBegin()} confirm={code=>mfaConfirm({data:{code}})} verify={code=>mfaVerify({data:{code}})}/></DeferredPanel>;return <DeferredPanel><AdminTransport uploadImage={f=>uploadImage({data:{...f,roomId:state.dashboard.room.id}})} reviewUrl={documentId=>reviewUrl({data:{roomId:state.dashboard.room.id,documentId}})} createLink={d=>createLink({data:{...d,roomId:state.dashboard.room.id}})} key={state.dashboard.room.id} initial={state} verifySession={()=>verifySession({data:{roomId:state.dashboard.room.id}})} touch={()=>touch()} reload={async()=>{const next=await load({data:{roomId:state.dashboard.room.id}});if(next?.problem==='throttled')throw Error('rate-limit');if(next?.problem==='unavailable')throw Error('Temporary refresh failure');return next&&!next.mfa&&!next.problem?next:null}} command={data=>command({data})} recovery={{read:sectionId=>recoveryRead({data:{roomId:state.dashboard.room.id,sectionId}}),write:(sectionId,baseVersionId,payload,expectedUpdatedAt)=>recoveryWrite({data:{roomId:state.dashboard.room.id,sectionId,baseVersionId,payload,expectedUpdatedAt}}),discard:(sectionId,updatedAt)=>recoveryDiscard({data:{roomId:state.dashboard.room.id,sectionId,updatedAt}})}} sectionHistory={(sectionId,before,versionId)=>sectionHistory({data:{roomId:state.dashboard.room.id,sectionId,before,versionId}})} history={profileId=>history({data:{roomId:state.dashboard.room.id,profileId}})} questionRead={questionId=>questionRead({data:{roomId:state.dashboard.room.id,questionId}})} technical={(key,draft)=>technical({data:{roomId:state.dashboard.room.id,key,draft}})}/></DeferredPanel>}
 function AdminTransport(props:ComponentProps<typeof AdminRoom>){
  if(!liveConvexEnabled())return <AdminRoom {...props}/>
  return <LiveConvex><SocketAdmin {...props}/></LiveConvex>
