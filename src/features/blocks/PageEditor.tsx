@@ -17,7 +17,7 @@ import { templates } from '../admin/contentTemplates'
 import { DocumentUpload } from '../admin/DocumentUpload'
 import type { UploadedDocument } from '../admin/DocumentUpload'
 import './pages-workspace.css'
-type Latest={id:string;number:number;state:string;titleFr:string;titleEn:string;bodyFr:string;bodyEn:string;blocksFr?:string|null;blocksEn?:string|null;source:string;own:boolean;reviewNote?:string|null;assignedReviewerMembershipId?:string|null}
+type Latest={id:string;number:number;state:string;titleFr:string;titleEn:string;bodyFr:string;bodyEn:string;blocksFr?:string|null;blocksEn?:string|null;source:string;own:boolean;reviewNote?:string|null;assignedReviewerMembershipId?:string|null;scheduledAt?:number|null;scheduleStatus?:'pending'|'cancelled'|'blocked'|'published'|null}
 export type EditorSection={id:string;slug:string;category:string;order:number;published:boolean;publishedNumber?:number|null;latest:Latest|null}
 export type RecoveryTransport={read:(sectionId:string)=>Promise<{payload:string;updatedAt:number;baseVersionId:string}|null>;write:(sectionId:string,baseVersionId:string,payload:string,expectedUpdatedAt:number|null)=>Promise<{updatedAt:number}>;discard:(sectionId:string,updatedAt:number)=>Promise<boolean>}
 type Doc={id:string;titleFr:string;titleEn:string;status?:string}
@@ -35,6 +35,7 @@ export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,ca
  const sorted=useMemo(()=>[...sections].sort((a,b)=>a.order-b.order),[sections])
  const [current,setCurrent]=useState<string|'new'|null>(sorted[0]?.id??null)
  const section=sorted.find(s=>s.id===current)
+ const [scheduleInput,setScheduleInput]=useState<{version:string;value:string}|null>(null)
  const [historyOpen,setHistoryOpen]=useState(false)
  const [queue,setQueue]=useState(false),[noteOpen,setNoteOpen]=useState(false),[note,setNote]=useState(''),[mine,setMine]=useState(false),[selection,setSelection]=useState<{version:string;id:string}|null>(null)
  const frozen=section?.latest?.state==='review'||section?.latest?.state==='approved'
@@ -201,6 +202,12 @@ export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,ca
      {canReview&&section?.published&&<button type="button" className="dr-btn ghost danger" disabled={blocked||dirty} onClick={async()=>{if(await ask('Retirer cette page de la salle ?'))void run({kind:'archive',roomId,sectionId:section.id})}}><Archive size={16}/>Retirer</button>}
     </div>
    </header>
+   {l?.state==='approved'&&<div className="pw-review-owner">
+     {l.scheduleStatus==='pending'&&l.scheduledAt!=null?<><span role="status"><strong>Publication programmée :</strong> {new Date(l.scheduledAt).toLocaleString('fr-FR',{timeZone:'UTC'})} UTC · sous réserve des autorisations au moment de la publication.</span>{canReview&&!l.own&&<button type="button" className="be-add" disabled={blocked||dirty} onClick={async()=>{if(await ask('Annuler la publication programmée ?'))void run({kind:'transition',roomId,versionId:l.id,action:'cancelSchedule',scheduledAt:l.scheduledAt??undefined})}}>Annuler la programmation</button>}</>:<>
+     {l.scheduleStatus==='blocked'&&<span role="status">Publication programmée bloquée. Vérifiez les permissions et la salle avant de reprogrammer.</span>}
+     {canReview&&!l.own&&!dirty&&<><label className="pw-review-select"><span>Date et heure de publication (UTC)</span><input type="datetime-local" aria-label="Date et heure de publication (UTC)" disabled={blocked} value={scheduleInput?.version===l.id?scheduleInput.value:''} onChange={e=>setScheduleInput({version:l.id,value:e.target.value})}/></label><button type="button" className="be-add" disabled={blocked||scheduleInput?.version!==l.id||!scheduleInput.value||!Number.isFinite(Date.parse(scheduleInput.value+'Z'))} onClick={async()=>{if(scheduleInput?.version!==l.id)return;const at=Date.parse(scheduleInput.value+'Z');if(await ask('Programmer la publication le '+new Date(at).toLocaleString('fr-FR',{timeZone:'UTC'})+' UTC ?'))void run({kind:'transition',roomId,versionId:l.id,action:'schedule',scheduledAt:at},()=>setScheduleInput(null))}}>Programmer la publication</button><small>Dans une salle publiée, entre 1 minute et 90 jours à l’avance.</small></>}
+     </>}
+   </div>}
    {l?.state==='review'&&<div className="pw-review-owner"><span><strong>Responsable :</strong> {assignedLabel(assigned)}{assignedMember?.self?' (vous)':''}. Tout relecteur habilité peut traiter la demande.</span>{canEdit&&l.own&&!dirty&&<><label className="pw-review-select"><span>Changer le responsable</span><select aria-label="Changer le responsable" value={chosen} disabled={blocked} onChange={e=>setSelection({version:l.id,id:e.target.value})}><option value="">File commune</option>{reviewers.filter(r=>!r.self).map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label><button type="button" className="be-add" disabled={blocked||chosen===(assigned??'')} onClick={()=>void run({kind:'transition',roomId,versionId:l.id,action:'assign',assignedReviewerMembershipId:chosen||null},()=>setSelection(null))}>Enregistrer le responsable</button></>}</div>}
    {l?.state==='changes'&&l.reviewNote&&<div className="pe-notice" role="status"><strong>Corrections demandées :</strong> {l.reviewNote}</div>}
    {noteOpen&&l?.state==='review'&&!l.own&&canReview&&<div className="pw-review-note"><label>Corrections à effectuer<textarea value={note} maxLength={2000} onChange={e=>setNote(e.target.value)}/></label><button type="button" className="dr-btn" disabled={blocked||!note.trim()} onClick={()=>void run({kind:'transition',roomId,versionId:l.id,action:'changes',note:note.trim()},()=>{setNoteOpen(false);setNote('')})}>Renvoyer à l’auteur</button></div>}

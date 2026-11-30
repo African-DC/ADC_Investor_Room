@@ -101,7 +101,8 @@ export const reviewDecision=internalMutation({args:{versionId:v.id('sectionVersi
  const now=Date.now()
  if(a.action==='withdraw'){
   if(version.authorId!==actor||!['review','approved'].includes(version.state))throw Error('Invalid transition')
-  await ctx.db.patch(version._id,{state:'draft',reviewerId:undefined,reviewedAt:undefined,reviewNote:undefined,assignedReviewerMembershipId:undefined})
+  await ctx.db.patch(version._id,{state:'draft',reviewerId:undefined,reviewedAt:undefined,reviewNote:undefined,assignedReviewerMembershipId:undefined,...(version.scheduleStatus==='pending'?{scheduleStatus:'cancelled' as const}:{})})
+  if(version.scheduleStatus==='pending')await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.section.schedule_cancelled',resourceId:version._id,at:now})
  }else{
   if(version.state!=='review'||version.authorId===actor)throw Error('Separate reviewer required')
   const note=a.action==='changes'?text(a.note??'',2000):undefined
@@ -116,12 +117,17 @@ export const publish=internalMutation({args:{versionId:v.id('sectionVersions'),o
  if(!section||section.roomId!==version.roomId||section.latestVersionId!==version._id)throw new Error('Invalid version')
  const now=Date.now()
  if(section.publishedVersionId){const prior=await ctx.db.get(section.publishedVersionId);if(prior&&prior.sectionId===section._id)await ctx.db.patch(prior._id,{state:'archived'})}
- await ctx.db.patch(version._id,{state:'published',publishedAt:now})
+ await ctx.db.patch(version._id,{state:'published',publishedAt:now,...(version.scheduleStatus==='pending'?{scheduleStatus:'published' as const}:{})})
  await ctx.db.patch(section._id,{publishedVersionId:version._id})
  await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.section.published',resourceId:version._id,at:now})
 }})
 export const archive=internalMutation({args:{sectionId:v.id('sections'),operatorId:v.string()},handler:async(ctx,a)=>{
- staging();const actor=text(a.operatorId,200),section=await ctx.db.get(a.sectionId);if(!section?.publishedVersionId)return
+ staging();const actor=text(a.operatorId,200),section=await ctx.db.get(a.sectionId);if(!section)return
+ const latest=section.latestVersionId?await ctx.db.get(section.latestVersionId):null
+ if(latest&&latest.sectionId===section._id&&latest.roomId===section.roomId&&latest.scheduleStatus==='pending'){
+  await ctx.db.patch(latest._id,{scheduleStatus:'cancelled'});await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.section.schedule_cancelled',resourceId:latest._id,at:Date.now()})
+ }
+ if(!section.publishedVersionId)return
  const version=await ctx.db.get(section.publishedVersionId);if(!version||version.sectionId!==section._id)throw new Error('Invalid version')
  await ctx.db.patch(version._id,{state:'archived'});await ctx.db.patch(section._id,{publishedVersionId:undefined})
  await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.section.archived',resourceId:version._id,at:Date.now()})

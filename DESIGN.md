@@ -27,3 +27,5 @@ Editorial conflict comparison: use the version comparison layout, explicit acces
 Long documents: optional compact heading outline with keyboard-focus navigation; direct single-block positioning by stable ID, separate from sibling-only section moves. All moves remain in the draft undo history. Removing a PDF block closes its inline importer without deleting the stored document. No changes to published content or access controls.
 
 Editorial notices: compact bell and unread count in the editorial workspace, expandable personal list with explicit confirmed read and page navigation; no global overlay, no investor exposure or automatic mail. Preserve dirty draft on navigation and show errors instead of false empty states.
+
+Scheduled publication uses the existing compact approval toolbar with explicitly labelled UTC date/time, pending status and cancel action. The current public version stays visible until actual publication; a blocked schedule is visible to editors without claiming success.

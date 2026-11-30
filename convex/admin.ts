@@ -86,7 +86,7 @@ export async function readDashboard(ctx:QueryCtx,a:{roomId:Id<'rooms'>},actor:Aw
    const version=section.latestVersionId?await ctx.db.get(section.latestVersionId):null
    const canEdit=capabilities.includes('content:edit')||capabilities.includes('content:review')
    const live=canEdit&&section.publishedVersionId?await ctx.db.get(section.publishedVersionId):null
-   sections.push({id:section._id,slug:section.slug,category:section.category,order:section.order,published:!!section.publishedVersionId,publishedNumber:live?.sectionId===section._id?live.version:null,latest:canEdit&&version&&version.roomId===a.roomId&&version.sectionId===section._id?{id:version._id,number:version.version,state:version.state,titleFr:version.titleFr,titleEn:version.titleEn,bodyFr:version.bodyFr,bodyEn:version.bodyEn,blocksFr:version.blocksFr??null,blocksEn:version.blocksEn??null,source:version.source,reviewNote:version.reviewNote??null,assignedReviewerMembershipId:version.assignedReviewerMembershipId??null,own:version.authorId===user._id}:null})
+   sections.push({id:section._id,slug:section.slug,category:section.category,order:section.order,published:!!section.publishedVersionId,publishedNumber:live?.sectionId===section._id?live.version:null,latest:canEdit&&version&&version.roomId===a.roomId&&version.sectionId===section._id?{id:version._id,number:version.version,state:version.state,titleFr:version.titleFr,titleEn:version.titleEn,bodyFr:version.bodyFr,bodyEn:version.bodyEn,blocksFr:version.blocksFr??null,blocksEn:version.blocksEn??null,source:version.source,reviewNote:version.reviewNote??null,assignedReviewerMembershipId:version.assignedReviewerMembershipId??null,own:version.authorId===user._id,scheduledAt:version.scheduledAt??null,scheduleStatus:version.scheduleStatus??null}:null})
   }
  }
  const documents=[]
@@ -172,10 +172,27 @@ export const restoreVersion=mutation({args:{roomId:v.id('rooms'),sectionId:v.id(
  const {user}=await admin(ctx,a.roomId,'content:edit')
  return ctx.runMutation(internal.stagingCms.restoreVersion,{...a,operatorId:user._id})
 }})
-export const transition=mutation({args:{roomId:v.id('rooms'),versionId:v.id('sectionVersions'),action:v.union(v.literal('submit'),v.literal('publish'),v.literal('approve'),v.literal('changes'),v.literal('withdraw'),v.literal('assign')),note:v.optional(v.string()),assignedReviewerMembershipId:v.optional(v.union(v.id('stagingAdminMemberships'),v.null()))},handler:async(ctx,a):Promise<{ok:boolean}>=>{
+export const transition=mutation({args:{roomId:v.id('rooms'),versionId:v.id('sectionVersions'),action:v.union(v.literal('submit'),v.literal('publish'),v.literal('approve'),v.literal('changes'),v.literal('withdraw'),v.literal('assign'),v.literal('schedule'),v.literal('cancelSchedule')),scheduledAt:v.optional(v.number()),note:v.optional(v.string()),assignedReviewerMembershipId:v.optional(v.union(v.id('stagingAdminMemberships'),v.null()))},handler:async(ctx,a):Promise<{ok:boolean}>=>{
  const {user}=await admin(ctx,a.roomId,a.action==='submit'||a.action==='withdraw'||a.action==='assign'?'content:edit':'content:review')
  const version=await ctx.db.get(a.versionId)
  if(!version||version.roomId!==a.roomId)throw new Error('Unavailable')
+ if(a.action==='schedule'||a.action==='cancelSchedule'){
+  const section=await ctx.db.get(version.sectionId),room=await ctx.db.get(a.roomId)
+  if(!section||section.roomId!==a.roomId||section.latestVersionId!==version._id||version.state!=='approved'||version.authorId===user._id)throw Error('Unavailable')
+  const now=Date.now()
+  if(a.action==='cancelSchedule'){
+   if(version.scheduleStatus!=='pending'||version.scheduledAt!==a.scheduledAt)throw Error('Schedule changed')
+   await ctx.db.patch(version._id,{scheduleStatus:'cancelled'})
+  }else{
+   const at=a.scheduledAt
+   if(room?.status!=='published'||version.scheduleStatus==='pending'||!version.reviewerId||version.reviewerId===version.authorId||version.reviewedAt===undefined||at===undefined||!Number.isSafeInteger(at)||at<now+60000||at>now+90*86400000)throw Error('Invalid schedule')
+   const reviewer=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',version.reviewerId!).eq('roomId',a.roomId)).unique()
+   if(!hasAdminCapability(reviewer,version.reviewerId,a.roomId,'content:review'))throw Error('Reviewer unavailable')
+   await ctx.db.patch(version._id,{scheduledAt:at,scheduledBy:user._id,scheduledReviewAt:version.reviewedAt,scheduleStatus:'pending'})
+  }
+  await ctx.db.insert('auditLogs',{actorId:user._id,event:'staging.section.'+(a.action==='schedule'?'scheduled':'schedule_cancelled'),resourceId:version._id,at:now})
+  return {ok:true}
+ }
  if((a.action==='submit'||a.action==='assign')&&a.assignedReviewerMembershipId){const candidate=await ctx.db.get(a.assignedReviewerMembershipId);if(!candidate||!hasAdminCapability(candidate,candidate.authUserId,a.roomId,'content:review')||candidate.authUserId===version.authorId)throw Error('Reviewer unavailable');const u=await authComponent.getAnyUserById(ctx,candidate.authUserId).catch(()=>null);if(!u?.emailVerified)throw Error('Reviewer unavailable')}
  if(a.action==='submit')await ctx.runMutation(internal.stagingCms.submit,{versionId:a.versionId,operatorId:user._id,assignedReviewerMembershipId:a.assignedReviewerMembershipId})
  else if(a.action==='assign'){if(a.assignedReviewerMembershipId===undefined)throw Error('Reviewer selection required');await ctx.runMutation(internal.stagingCms.assignReviewer,{versionId:a.versionId,operatorId:user._id,assignedReviewerMembershipId:a.assignedReviewerMembershipId})}
@@ -329,4 +346,32 @@ export const purgeEditorialNotices=internalMutation({args:{},handler:async(ctx)=
  const rows=await ctx.db.query('editorialNotifications').withIndex('by_expiry',q=>q.lte('expiresAt',Date.now())).take(100)
  for(const row of rows)await ctx.db.delete(row._id)
  return rows.length
+}})
+
+/** A schedule is a delegation authorized by MFA when created, not a permanent user session.
+ * Revalidate current memberships, approval and room at execution; do not act on obsolete versions. */
+export const runScheduledPublications=internalMutation({args:{},returns:v.number(),handler:async(ctx)=>{
+ if(!enabled())return 0
+ const now=Date.now()
+ const due=await ctx.db.query('sectionVersions').withIndex('by_schedule_status_at',q=>q.eq('scheduleStatus','pending').lte('scheduledAt',now)).take(10)
+ for(const version of due){
+  const room=await ctx.db.get(version.roomId),section=await ctx.db.get(version.sectionId)
+  const actorId=version.scheduledBy,reviewerId=version.reviewerId
+  const publisher=actorId?await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',actorId).eq('roomId',version.roomId)).unique():null
+  const reviewer=reviewerId?await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',reviewerId).eq('roomId',version.roomId)).unique():null
+  const eligible=!!actorId&&!!reviewerId&&actorId!==version.authorId&&reviewerId!==version.authorId&&version.state==='approved'&&version.reviewedAt!==undefined&&version.reviewedAt===version.scheduledReviewAt&&version.scheduledAt!==undefined&&room?.status==='published'&&section?.roomId===version.roomId&&section.latestVersionId===version._id&&hasAdminCapability(publisher,actorId,version.roomId,'content:review')&&hasAdminCapability(reviewer,reviewerId,version.roomId,'content:review')
+  const publisherUser=eligible&&actorId?await authComponent.getAnyUserById(ctx,actorId):null
+  const reviewerUser=eligible&&reviewerId?await authComponent.getAnyUserById(ctx,reviewerId):null
+  // Fail closed on missing user, revoked capability or stale approval.
+  if(!eligible||!actorId||!publisherUser?.emailVerified||!reviewerUser?.emailVerified){
+   await ctx.db.patch(version._id,{scheduleStatus:'blocked'})
+   await ctx.db.insert('auditLogs',{actorId:'editorial-scheduler',event:'staging.section.schedule_blocked',resourceId:version._id,at:now})
+   continue
+  }
+  await ctx.runMutation(internal.stagingCms.publish,{versionId:version._id,operatorId:actorId})
+  const next=await ctx.db.get(version._id)
+  const author=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',version.authorId).eq('roomId',version.roomId)).unique()
+  if(next&&hasAdminCapability(author,version.authorId,version.roomId,'content:edit'))await notifyEditor(ctx,next,version.authorId,'published')
+ }
+ return due.length
 }})
