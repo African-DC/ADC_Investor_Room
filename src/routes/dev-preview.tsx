@@ -5,6 +5,7 @@ import {LiveConvex} from '../lib/LiveConvex'
 import { InvestorRoom } from '../features/portal/InvestorRoom'
 import { MfaGate } from '../features/admin/MfaGate'
 import { AdminProblem } from '../features/admin/AdminProblem'
+import { DocumentUpload } from '../features/admin/DocumentUpload'
 import { PageEditor } from '../features/blocks/PageEditor'
 import { OverlayHost } from '@ui-sdk/react/overlays'
 import type { EditorSection } from '../features/blocks/PageEditor'
@@ -52,6 +53,7 @@ function Preview(){
  const [data]=useState<Overview>(()=>state==='nda'?{...base,nda:{version:'NDA-2026-01',textFr:'Texte d’accord de confidentialité fictif pour la démonstration.\n\n'.repeat(8),textEn:'Demo NDA text.'}}:state==='noroom'?{...base,room:null,rooms:[],sections:[],documents:[]}:state==='empty'?{...base,sections:[],documents:[]}:base)
  const ok=async()=>({ok:true})
  if(state==='editor-workflow')return <EditorialFixture/>
+ if(state==='editor-attachment-retry')return <AttachmentRetryFixture/>
  if(state==='editor-schedule')return <EditorialScheduleFixture/>
  if(state==='editor-history')return <EditorialHistoryFixture/>
  if(state==='editor-autosave'||state==='editor-stale-recovery')return <AutoSaveFixture stale={state==='editor-stale-recovery'}/>
@@ -135,4 +137,9 @@ function EditorialScheduleFixture(){
   onSuccess?.()
  }
  return <main style={{padding:16,minHeight:'100vh'}}><PageEditor roomId="fixture-room" sections={[section]} documents={[]} canEdit={false} canReview busy={false} run={run} uploadImage={async()=>null}/><OverlayHost/></main>
+}
+
+function AttachmentRetryFixture(){
+ const [attempts,setAttempts]=useState(0),[done,setDone]=useState(false)
+ return <main style={{padding:16}}><DocumentUpload compact roomId="fixture-room" onUploaded={async()=>{setAttempts(attempts+1);if(attempts===0)throw Error('Synthetic attachment failure')}} onBatchComplete={()=>setDone(true)}/><p role="status">Rattachements : {attempts} · {done?'Lot terminé':'Lot non terminé'}</p></main>
 }
