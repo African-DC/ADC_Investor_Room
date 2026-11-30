@@ -53,7 +53,7 @@ function Preview(){
  const ok=async()=>({ok:true})
  if(state==='editor-workflow')return <EditorialFixture/>
  if(state==='editor-history')return <EditorialHistoryFixture/>
- if(state==='editor-autosave')return <AutoSaveFixture/>
+ if(state==='editor-autosave'||state==='editor-stale-recovery')return <AutoSaveFixture stale={state==='editor-stale-recovery'}/>
  if(state==='live-convex-lifecycle')return <LifecycleFixture/>
  if(state==='admin-signin-required')return <AdminProblem problem="signin"/>
  if(state==='real'&&localData)return <InvestorRoom initial={{...base,name:'Investisseur Test',rooms:[{id:'r1',name:'Data Room ADC'}],room:{id:'r1',name:'Data Room ADC'},sections:localData,documents:[{id:'d1',titleFr:'Contrat attestant de la création de KLASSCI par ADC',titleEn:'KLASSCI creation agreement',category:'legal',version:1,sizeBytes:845000,download:false},{id:'d2',titleFr:'Statuts d’African Digit Consulting',titleEn:'Articles of association',category:'legal',version:2,sizeBytes:1320000,download:true},{id:'d3',titleFr:'Plan d’utilisation des fonds',titleEn:'Use of funds',category:'investment',version:1,sizeBytes:410000,download:true}]}} refresh={async()=>null} acceptNda={ok} questionRead={async()=>null} questionSend={ok} engagement={ok} intelligence={async()=>({status:'empty'} as never)}/>
@@ -105,9 +105,10 @@ function EditorialHistoryFixture(){
  return <main style={{padding:16,minHeight:'100vh'}}><button type="button" onClick={()=>setCanEdit(v=>!v)}>{canEdit?'Passer en lecture seule':'Passer en édition'}</button><PageEditor roomId="fixture-room" sections={[section]} documents={[]} canEdit={canEdit} canReview busy={false} run={run} uploadImage={async()=>null} loadHistory={async(id,_before,versionId)=>id!==section.id?null:{items:[latest,old].map(v=>({id:v.id,number:v.number,state:v.state,titleFr:v.titleFr,createdAt:Date.UTC(2026,10,30),publishedAt:v.id===old.id?Date.UTC(2026,10,30):null,live:v.id===old.id,latest:v.id===latest.id,restoredFromVersionId:v.number===3?old.id:null})),nextBefore:null,detail:versionId===old.id?old:versionId===latest.id?latest:null}}/><OverlayHost/></main>
 }
 
-function AutoSaveFixture(){
+function AutoSaveFixture({stale=false}:{stale?:boolean}){
  const [latest,setLatest]=useState({id:'autosave-v1',number:1,state:'draft',titleFr:'Page de test',titleEn:'Fixture page',bodyFr:'Texte fictif',bodyEn:'Fixture text',source:'Fixture',own:true,blocksFr:null as string|null,blocksEn:null as string|null})
  const [writes,setWrites]=useState(0),[fail,setFail]=useState(false),[ready,setReady]=useState(false)
+ const [record,setRecord]=useState<{payload:string;updatedAt:number;baseVersionId:string}|null>(()=>stale?{payload:JSON.stringify({titleFr:'Titre privé récupéré',titleEn:'Fixture page',source:'Fixture',blocksFr:JSON.stringify([{id:'samplefr',type:'paragraph',text:'Texte fictif'}]),blocksEn:JSON.stringify([{id:'sampleen',type:'paragraph',text:'Fixture text'}])}),updatedAt:1,baseVersionId:'older-v0'}:null)
  useEffect(()=>{setReady(true)},[])
  const section:EditorSection={id:'autosave-section',slug:'autosave-fixture',category:'company',order:1,published:false,latest}
  async function run(c:AdminCommand,onSuccess?:(receipt?:{draftVersionId?:string})=>void){
@@ -118,5 +119,5 @@ function AutoSaveFixture(){
   setLatest({...latest,id,number:latest.number+1,titleFr:c.titleFr,titleEn:c.titleEn,bodyFr:c.bodyFr,bodyEn:c.bodyEn,source:c.source,blocksFr:c.blocksFr??null,blocksEn:c.blocksEn??null})
   onSuccess?.({draftVersionId:id})
  }
- return <main style={{padding:16,minHeight:'100vh'}}><p role="status">Écritures fictives : {writes}</p><button disabled={!ready} onClick={()=>setFail(v=>!v)}>{fail?'Autoriser les écritures':'Simuler un échec'}</button><button onClick={()=>setLatest(v=>({...v,id:'external-'+(v.number+1),number:v.number+1,titleFr:'Version concurrente'}))}>Simuler une modification distante</button><PageEditor roomId="fixture-room" sections={[section]} documents={[]} canEdit canReview busy={false} run={run} autoSaveDefault uploadImage={async()=>null}/><OverlayHost/></main>
+ return <main style={{padding:16,minHeight:'100vh'}}><p role="status">Écritures fictives : {writes}</p><button disabled={!ready} onClick={()=>setFail(v=>!v)}>{fail?'Autoriser les écritures':'Simuler un échec'}</button><button onClick={()=>setLatest(v=>({...v,id:'external-'+(v.number+1),number:v.number+1,titleFr:'Version concurrente'}))}>Simuler une modification distante</button><PageEditor roomId="fixture-room" sections={[section]} documents={[]} canEdit canReview busy={false} run={run} autoSaveDefault recovery={stale?{read:async()=>record,write:async(_sectionId,baseVersionId,payload,expectedUpdatedAt)=>{if((record?.updatedAt??null)!==expectedUpdatedAt)throw Error('Conflict');const updatedAt=(record?.updatedAt??0)+1;setRecord({payload,baseVersionId,updatedAt});return {updatedAt}},discard:async(_sectionId,updatedAt)=>{if(record?.updatedAt!==updatedAt)return false;setRecord(null);return true}}:undefined} uploadImage={async()=>null}/><OverlayHost/></main>
 }
