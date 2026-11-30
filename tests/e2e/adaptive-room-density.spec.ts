@@ -31,7 +31,10 @@ test('investor overview and section occupy the viewport without losing scroll',a
  await page.locator('.dr-card').filter({hasText:'KLASSCI'}).first().click()
  await expect(page.locator('.dr-article h1')).toHaveText('KLASSCI')
  await expect(page.locator('.dr-article-head')).toBeInViewport()
- expect(await page.locator('.dr-main').evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true)
+ await expect(page.locator('.dr-article .bk')).toBeVisible({timeout:30000})
+ await expect.poll(()=>page.locator('.dr-main').evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true)
+ await page.locator('.dr-main').evaluate(el=>el.scrollTo({top:el.scrollHeight,behavior:'instant'}))
+ await expect.poll(()=>page.locator('.dr-main').evaluate(el=>el.scrollTop>0&&el.scrollHeight-el.clientHeight-el.scrollTop<=2)).toBe(true)
  expect(await page.evaluate(()=>document.documentElement.scrollHeight<=innerHeight+2)).toBe(true)
 })
 test('mobile navigation and investor reading remain accessible',async({page})=>{

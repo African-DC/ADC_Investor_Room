@@ -91,12 +91,17 @@ for(const viewport of [{width:1365,height:632},{width:1024,height:600},{width:39
  await expect.poll(geometry).toEqual(Array.from({length:10},()=>({contained:true,separate:true,nonoverlap:true,horizontal:true})))
  expect(await nav.evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true)
  await rows.last().click()
- await expect(rows.last()).toHaveAttribute('aria-current','page')
  await expect(page.getByRole('textbox',{name:'Titre français'})).toHaveValue(/Document de référence/)
- await page.getByRole('button',{name:'Masquer la bibliothèque'}).click()
- await expect(nav).toHaveCount(0)
+ if(viewport.width<=800){
+  await expect(nav).toHaveCount(0)
+ }else{
+  await expect(rows.last()).toHaveAttribute('aria-current','page')
+  await page.getByRole('button',{name:'Masquer la bibliothèque'}).click()
+  await expect(nav).toHaveCount(0)
+ }
  await page.getByRole('button',{name:'Afficher la bibliothèque'}).click()
  await expect(rows).toHaveCount(10)
+ await expect(rows.last()).toHaveAttribute('aria-current','page')
  await expect.poll(geometry).toEqual(Array.from({length:10},()=>({contained:true,separate:true,nonoverlap:true,horizontal:true})))
  await page.screenshot({path:info.outputPath('library-long-titles.png'),animations:'disabled'})
 })
