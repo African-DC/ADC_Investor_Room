@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest'
-import {startHistory,recordContent,stepContent,moveSection,sectionEnd} from '../src/features/blocks/contentHistory'
+import {startHistory,recordContent,stepContent,moveSection,sectionEnd,selectedBlocks,moveSelected,insertCopies} from '../src/features/blocks/contentHistory'
 import type {Block} from '../src/features/blocks/schema'
 const h=(id:string,level:2|3):Block=>({id,type:'heading',level,text:id})
 const p=(id:string):Block=>({id,type:'paragraph',text:id})
@@ -24,5 +24,22 @@ describe('editor content history',()=>{
   expect(moveSection(moved,'head11',-1)).toEqual(a)
   expect(moveSection(a,'child1',1)).toBe(a)
   expect(moveSection(a,'child1',-1)).toBe(a)
+ })
+})
+
+describe('batch operations',()=>{
+ it('preserves selected order when moving non-contiguous blocks',()=>{
+ const a=[p('aaaaaa'),p('bbbbbb'),p('cccccc'),p('dddddd'),p('eeeeee')],ids=new Set(['bbbbbb','dddddd'])
+ expect(selectedBlocks(a,ids).map(b=>b.id)).toEqual(['bbbbbb','dddddd'])
+ expect(moveSelected(a,ids,-1).map(b=>b.id)).toEqual(['bbbbbb','aaaaaa','dddddd','cccccc','eeeeee'])
+ expect(moveSelected(a,ids,1).map(b=>b.id)).toEqual(['aaaaaa','cccccc','bbbbbb','eeeeee','dddddd'])
+ expect(moveSelected(a,new Set(a.map(b=>b.id)),1)).toBe(a)
+ })
+ it('copies deeply with new ids and respects capacity',()=>{
+ const a=[p('aaaaaa'),p('bbbbbb')],copies=insertCopies(a,1,a)
+ expect(copies).toHaveLength(4);expect(new Set(copies?.map(b=>b.id)).size).toBe(4)
+ expect(copies?.[1]).toMatchObject({type:'paragraph',text:'aaaaaa'})
+ expect(insertCopies(Array.from({length:300},(_,i)=>p('item'+i)),0,a)).toBeNull()
+ expect(insertCopies(a,-1,a)).toBeNull()
  })
 })
