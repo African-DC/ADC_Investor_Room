@@ -33,3 +33,5 @@ Scheduled publication uses the existing compact approval toolbar with explicitly
 Inline import stop action remains keyboard-accessible outside the disabled editing controls during batch work. Distinguish an uploaded-but-unattached PDF from failed upload; retain confirmed IDs for attachment-only retry without a false completion.
 
 Investor library: a compact bilingual load-more button under the existing document list, visible for empty intermediate pages; loaded counts are not totals. Inline failure/retry and explicit refresh reset. Embedded PDF metadata is resolved independently for the opened section; unavailable references are not displayed. Preserve existing document actions, typography and mobile layout.
+
+Administrative PDF library: compact labelled title/category/status controls, explicit submit/reset, cursor navigation with current lot and displayed count. Empty intermediate lots explain continuation; loading/error states do not pretend a zero result. Legacy selectors expose a visible 100-row limitation until individually migrated.

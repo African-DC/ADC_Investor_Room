@@ -1,0 +1,16 @@
+import {test,expect} from '@playwright/test'
+test('admin library searches beyond an empty lot and resets at mobile width',async({page})=>{
+ await page.setViewportSize({width:390,height:844})
+ await page.goto('/dev-preview?state=admin-library#documents')
+ await expect(page.getByText('Document fictif',{exact:true})).toBeVisible()
+ await page.getByRole('searchbox',{name:'Rechercher un titre'}).fill('contrat')
+ await page.getByRole('button',{name:'Rechercher',exact:true}).click()
+ await expect(page.getByText('Aucun résultat dans ce lot. Continuez la recherche.')).toBeVisible()
+ await page.getByRole('button',{name:'Suivant',exact:true}).click()
+ await expect(page.getByText('Contrat éloigné',{exact:true})).toBeVisible()
+ await page.getByRole('button',{name:'Précédent',exact:true}).click()
+ await expect(page.getByText('Aucun résultat dans ce lot. Continuez la recherche.')).toBeVisible()
+ await page.getByRole('button',{name:'Réinitialiser',exact:true}).click()
+ await expect(page.getByText('Document fictif',{exact:true})).toBeVisible()
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
+})

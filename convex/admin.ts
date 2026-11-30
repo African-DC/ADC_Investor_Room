@@ -12,7 +12,7 @@ import { imagesFor,imageIdsIn } from './media'
 import { currentPublication } from './lib/roomPolicy'
 import { parseBlocks } from '../src/features/blocks/schema'
 import { z } from 'zod'
-import { MAX_UPLOAD } from '../src/features/documents/uploadRules'
+import { MAX_UPLOAD,pdfCategories } from '../src/features/documents/uploadRules'
 const cap=v.union(v.literal('investors:read'),v.literal('access:manage'),v.literal('content:edit'),v.literal('content:review'),v.literal('finance:edit'),v.literal('finance:review'),v.literal('crm:read'),v.literal('crm:edit'),v.literal('qa:read'),v.literal('qa:reply'),v.literal('analytics:read'),v.literal('technical:read'))
 function enabled(){return process.env.ADC_STAGING_ADMIN_UI==='true'&&process.env.ADC_STAGING_CMS==='true'}
 export async function admin(ctx:QueryCtx|MutationCtx,roomId:Id<'rooms'>,capability?:AdminCapability){
@@ -58,6 +58,33 @@ export async function readRooms(ctx:QueryCtx){
  return rooms.length?{name:user.name,rooms}:null
 }
 export const rooms=query({args:{},handler:readRooms})
+async function adminDocumentItem(ctx:QueryCtx,document:Doc<'documents'>,userId:string){
+ const version=document.currentVersionId?await ctx.db.get(document.currentVersionId):null
+ return {id:document._id,titleFr:document.titleFr,titleEn:document.titleEn,category:document.category,status:document.status,version:version&&version.roomId===document.roomId&&version.documentId===document._id?{id:version._id,number:version.version,scanStatus:version.scanStatus,scanMethod:version.scanMethod??null,sha256:version.sha256,sizeBytes:version.sizeBytes,own:version.authorId===userId}:null}
+}
+const documentStatus=v.union(v.literal('draft'),v.literal('published'),v.literal('archived'))
+const adminDocumentValidator=v.object({id:v.id('documents'),titleFr:v.string(),titleEn:v.string(),category:v.string(),status:documentStatus,version:v.union(v.null(),v.object({id:v.id('documentVersions'),number:v.number(),scanStatus:v.union(v.literal('pending'),v.literal('clean'),v.literal('rejected')),scanMethod:v.union(v.null(),v.literal('external'),v.literal('manual')),sha256:v.string(),sizeBytes:v.number(),own:v.boolean()}))})
+const normalizeTitle=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim()
+/** Private bounded library: category/status via indexes, title matching within each scanned page. */
+export const documentPage=query({
+ args:{roomId:v.id('rooms'),cursor:v.union(v.null(),v.string()),status:v.optional(documentStatus),category:v.optional(v.string()),search:v.optional(v.string())},
+ returns:v.object({items:v.array(adminDocumentValidator),cursor:v.union(v.null(),v.string()),done:v.boolean()}),
+ handler:async(ctx,a)=>{
+  const {user,membership}=await admin(ctx,a.roomId)
+  if(!membership.capabilities.some(c=>c==='content:edit'||c==='content:review'||c==='access:manage'))throw Error('Unauthorized')
+  if(a.category!==undefined&&!(pdfCategories as readonly string[]).includes(a.category)||a.search!==undefined&&a.search.length>180||a.cursor!==null&&a.cursor.length>8192)throw Error('Invalid filters')
+  const status=a.status,category=a.category
+  const q=status&&category?ctx.db.query('documents').withIndex('by_room_status_category',q=>q.eq('roomId',a.roomId).eq('status',status).eq('category',category)):
+   status?ctx.db.query('documents').withIndex('by_room_status',q=>q.eq('roomId',a.roomId).eq('status',status)):
+   category?ctx.db.query('documents').withIndex('by_room_category',q=>q.eq('roomId',a.roomId).eq('category',category)):
+   ctx.db.query('documents').withIndex('by_room',q=>q.eq('roomId',a.roomId))
+  const page=await q.order('desc').paginate({cursor:a.cursor,numItems:25})
+  const needle=normalizeTitle(a.search??'')
+  const items=await Promise.all(page.page.filter(d=>!needle||normalizeTitle(d.titleFr).includes(needle)||normalizeTitle(d.titleEn).includes(needle)).map(d=>adminDocumentItem(ctx,d,user._id)))
+  return {items,cursor:page.isDone?null:page.continueCursor,done:page.isDone}
+ }
+})
+
 export async function readDashboard(ctx:QueryCtx,a:{roomId:Id<'rooms'>},actor:Awaited<ReturnType<typeof admin>>){
  const {user,membership}=actor
  const room=await ctx.db.get(a.roomId)
@@ -90,15 +117,14 @@ export async function readDashboard(ctx:QueryCtx,a:{roomId:Id<'rooms'>},actor:Aw
   }
  }
  const documents=[]
+ let documentsTruncated=false
  if(capabilities.includes('content:edit')||capabilities.includes('content:review')||capabilities.includes('access:manage')||capabilities.includes('finance:edit')||capabilities.includes('finance:review')){
-  const rows=await ctx.db.query('documents').withIndex('by_room',q=>q.eq('roomId',a.roomId)).take(101)
-  if(rows.length>100)throw Error('Pagination required')
-  for(const document of rows){const version=document.currentVersionId?await ctx.db.get(document.currentVersionId):null
-   documents.push({id:document._id,titleFr:document.titleFr,titleEn:document.titleEn,category:document.category,status:document.status,version:version&&version.roomId===a.roomId&&version.documentId===document._id?{id:version._id,number:version.version,scanStatus:version.scanStatus,scanMethod:version.scanMethod??null,sha256:version.sha256,sizeBytes:version.sizeBytes,own:version.authorId===user._id}:null})
-  }
+  const rows=await ctx.db.query('documents').withIndex('by_room',q=>q.eq('roomId',a.roomId)).order('desc').take(101)
+  documentsTruncated=rows.length>100
+  for(const document of rows.slice(0,100))documents.push(await adminDocumentItem(ctx,document,user._id))
  }
  const images=await imagesFor(ctx,room._id,sections.flatMap(s=>s.latest?[...imageIdsIn(s.latest.blocksFr),...imageIdsIn(s.latest.blocksEn)]:[]))
- return {room:{id:room._id,name:room.name,description:room.description??'',status:room.status},capabilities,applicants,sections,documents,images,reviewers}
+ return {room:{id:room._id,name:room.name,description:room.description??'',status:room.status},capabilities,applicants,sections,documents,documentsTruncated,images,reviewers}
 }
 // Administrative read-only preview. Never impersonates a real investor or grants access.
 export async function readPublishedPreview(ctx:QueryCtx,roomId:Id<'rooms'>){
