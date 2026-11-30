@@ -7,3 +7,5 @@ A single white document surface, inline title and text editing, contextual add a
 
 ## Adaptive viewport density
 Use full available private workspace width (up to 1600px), compact 34–44px navigation rows depending on pointer and width, 12px spacing, and restrained headings. On wide public welcome screens use a side-by-side logo and copy/CTA rather than a tall vertical stack; preserve all text. Private shells occupy 100dvh with independently scrollable navigation and main content. Never use CSS zoom, scaling, fixed content clipping or a global font-size reduction to fit screens. Retain natural scroll for long articles, editor, forms, keyboard and accessibility. Regression targets include 1365×632, 1024×600 and 390×844; test with real content or synthetic fixtures before production.
+
+Editorial coordination: keep optional reviewer selection next to submit, show assignment as a compact line, no new sidebar or modal; use the existing review queue with a personal task filter. Assignment does not change authorization. Respect narrow container, focus, long names and missing/revoked reviewer states.

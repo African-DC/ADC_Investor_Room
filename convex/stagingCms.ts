@@ -1,5 +1,8 @@
 // Trusted Convex operator functions ONLY. Not callable by browsers. No production activation.
 import { internalMutation } from './_generated/server'
+import type { MutationCtx } from './_generated/server'
+import type { Doc,Id } from './_generated/dataModel'
+import { hasAdminCapability } from './lib/adminPolicy'
 import { v } from 'convex/values'
 import { parseBlocks,blocksToText } from '../src/features/blocks/schema'
 function staging(){if(process.env.ADC_STAGING_CMS!=='true')throw new Error('Staging CMS disabled')}
@@ -56,11 +59,28 @@ export const draft=internalMutation({args:{roomId:v.id('rooms'),slug:v.string(),
  await ctx.db.patch(section._id,{latestVersionId:id})
  await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.section.drafted',resourceId:id,at:Date.now()});return id
 }})
-export const submit=internalMutation({args:{versionId:v.id('sectionVersions'),operatorId:v.string()},handler:async(ctx,a)=>{
+async function eligibleReviewer(ctx:MutationCtx,version:Doc<'sectionVersions'>,id:Id<'stagingAdminMemberships'>|null|undefined){
+ if(!id)return undefined
+ const m=await ctx.db.get(id)
+ if(!m||m.authUserId===version.authorId||!hasAdminCapability(m,m.authUserId,version.roomId,'content:review'))throw Error('Reviewer unavailable')
+ return m._id
+}
+export const submit=internalMutation({args:{versionId:v.id('sectionVersions'),operatorId:v.string(),assignedReviewerMembershipId:v.optional(v.union(v.id('stagingAdminMemberships'),v.null()))},handler:async(ctx,a)=>{
  staging();const actor=text(a.operatorId,200),version=await ctx.db.get(a.versionId)
  if(!version||version.state!=='draft'||version.authorId!==actor)throw new Error('Invalid transition')
  const section=await ctx.db.get(version.sectionId);if(!section||section.roomId!==version.roomId||section.latestVersionId!==version._id)throw new Error('Not current draft')
- await ctx.db.patch(version._id,{state:'review'});await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.section.submitted',resourceId:version._id,at:Date.now()})
+ const assignedReviewerMembershipId=await eligibleReviewer(ctx,version,a.assignedReviewerMembershipId)
+ await ctx.db.patch(version._id,{state:'review',assignedReviewerMembershipId});await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.section.submitted',resourceId:version._id,at:Date.now()})
+}})
+export const assignReviewer=internalMutation({args:{versionId:v.id('sectionVersions'),operatorId:v.string(),assignedReviewerMembershipId:v.union(v.id('stagingAdminMemberships'),v.null())},handler:async(ctx,a)=>{
+ staging();const actor=text(a.operatorId,200),version=await ctx.db.get(a.versionId)
+ if(!version||version.state!=='review'||version.authorId!==actor)throw Error('Invalid transition')
+ const section=await ctx.db.get(version.sectionId)
+ if(!section||section.roomId!==version.roomId||section.latestVersionId!==version._id)throw Error('Invalid version')
+ const next=await eligibleReviewer(ctx,version,a.assignedReviewerMembershipId)
+ if(next===version.assignedReviewerMembershipId)return
+ await ctx.db.patch(version._id,{assignedReviewerMembershipId:next})
+ await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.section.reviewer_assigned',resourceId:version._id,at:Date.now()})
 }})
 export const reviewDecision=internalMutation({args:{versionId:v.id('sectionVersions'),operatorId:v.string(),action:v.union(v.literal('approve'),v.literal('changes'),v.literal('withdraw')),note:v.optional(v.string())},handler:async(ctx,a)=>{
  staging();const actor=text(a.operatorId,200),version=await ctx.db.get(a.versionId)
@@ -70,7 +90,7 @@ export const reviewDecision=internalMutation({args:{versionId:v.id('sectionVersi
  const now=Date.now()
  if(a.action==='withdraw'){
   if(version.authorId!==actor||!['review','approved'].includes(version.state))throw Error('Invalid transition')
-  await ctx.db.patch(version._id,{state:'draft',reviewerId:undefined,reviewedAt:undefined,reviewNote:undefined})
+  await ctx.db.patch(version._id,{state:'draft',reviewerId:undefined,reviewedAt:undefined,reviewNote:undefined,assignedReviewerMembershipId:undefined})
  }else{
   if(version.state!=='review'||version.authorId===actor)throw Error('Separate reviewer required')
   const note=a.action==='changes'?text(a.note??'',2000):undefined

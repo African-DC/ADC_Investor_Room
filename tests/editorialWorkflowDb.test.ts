@@ -35,3 +35,25 @@ it('requires independent approval, preserves live version, returns corrections a
  const after=await t.run(async ctx=>({version:await ctx.db.get(v3),prior:await ctx.db.get(v2),section:await ctx.db.query('sections').first()}))
  expect(after.version?.state).toBe('draft');expect(after.version?.reviewerId).toBeUndefined();expect(after.prior?.reviewNote).toBe('Vérifier les chiffres');expect(after.section?.publishedVersionId).toBe(v1)
 })
+
+it('assignment is room-scoped, rejects self and revoked reviewers, and never grants permission',async()=>{
+ const t=convexTest(schema,modules)
+ const roomId=await t.mutation(internal.stagingCms.createRoom,{name:'Fixture',organizationId:'fixture',operatorId:'author'})
+ const otherRoom=await t.mutation(internal.stagingCms.createRoom,{name:'Other',organizationId:'fixture',operatorId:'author'})
+ const memberships=await t.run(async ctx=>{
+  const add=(authUserId:string,room:typeof roomId,capabilities:('content:edit'|'content:review')[],revokedAt?:number)=>ctx.db.insert('stagingAdminMemberships',{authUserId,roomId:room,capabilities,revokedAt})
+  return {self:await add('author',roomId,['content:review']),valid:await add('reviewer',roomId,['content:review']),other:await add('outsider',otherRoom,['content:review']),revoked:await add('former',roomId,['content:review'],1),editor:await add('editor',roomId,['content:edit'])}
+ })
+ const versionId=await t.mutation(internal.stagingCms.draft,{roomId,slug:'fixture',category:'company',order:1,titleFr:'Titre',titleEn:'Title',bodyFr:'Texte',bodyEn:'Text',source:'Fixture',operatorId:'author'})
+ for(const id of [memberships.self,memberships.other,memberships.revoked,memberships.editor])await expect(t.mutation(internal.stagingCms.submit,{versionId,operatorId:'author',assignedReviewerMembershipId:id})).rejects.toThrow('Reviewer unavailable')
+ await t.mutation(internal.stagingCms.submit,{versionId,operatorId:'author',assignedReviewerMembershipId:memberships.valid})
+ expect((await t.run(ctx=>ctx.db.get(versionId)))?.assignedReviewerMembershipId).toBe(memberships.valid)
+ await expect(t.mutation(internal.stagingCms.assignReviewer,{versionId,operatorId:'reviewer',assignedReviewerMembershipId:null})).rejects.toThrow('Invalid transition')
+ await t.run(ctx=>ctx.db.patch(memberships.valid,{revokedAt:Date.now()}))
+ await expect(t.mutation(internal.stagingCms.assignReviewer,{versionId,operatorId:'author',assignedReviewerMembershipId:memberships.valid})).rejects.toThrow('Reviewer unavailable')
+ await t.mutation(internal.stagingCms.assignReviewer,{versionId,operatorId:'author',assignedReviewerMembershipId:null})
+ expect((await t.run(ctx=>ctx.db.get(versionId)))?.assignedReviewerMembershipId).toBeUndefined()
+ await t.mutation(internal.stagingCms.reviewDecision,{versionId,operatorId:'independent-reviewer',action:'approve'})
+ expect((await t.run(ctx=>ctx.db.get(versionId)))?.state).toBe('approved')
+ expect(await t.run(ctx=>ctx.db.query('accessGrants').collect())).toHaveLength(0)
+})

@@ -84,12 +84,12 @@ function EditorialFixture(){
    const target=sections.find(s=>s.latest?.id===c.versionId)
    if(!target?.latest)return
    const state=target.latest.state
-   if(c.action==='submit'?(reviewer||state!=='draft'):c.action==='withdraw'?(reviewer||!['review','approved'].includes(state)):c.action==='publish'?(!reviewer||state!=='approved'):(!reviewer||state!=='review'))return
-   setSections(old=>old.map(s=>s.id===target.id&&s.latest?{...s,published:c.action==='publish'||s.published,latest:{...s.latest,state:c.action==='publish'?'published':c.action==='approve'?'approved':c.action==='changes'?'changes':c.action==='withdraw'?'draft':'review',reviewNote:c.note??null}}:s))
+   if(c.action==='assign'?(reviewer||state!=='review'):c.action==='submit'?(reviewer||state!=='draft'):c.action==='withdraw'?(reviewer||!['review','approved'].includes(state)):c.action==='publish'?(!reviewer||state!=='approved'):(!reviewer||state!=='review'))return
+   setSections(old=>old.map(s=>s.id===target.id&&s.latest?{...s,published:c.action==='publish'||s.published,latest:{...s.latest,state:c.action==='publish'?'published':c.action==='approve'?'approved':c.action==='changes'?'changes':c.action==='withdraw'?'draft':'review',reviewNote:c.note??null,assignedReviewerMembershipId:c.action==='withdraw'?null:c.action==='submit'||c.action==='assign'?c.assignedReviewerMembershipId??null:s.latest.assignedReviewerMembershipId}}:s))
   }else if(c.kind==='archive'&&reviewer){
    setSections(old=>old.map(s=>s.id===c.sectionId&&s.latest?{...s,published:false,latest:{...s.latest,state:'archived'}}:s))
   }else return
   onSuccess?.()
  }
- return <main style={{padding:16,minHeight:'100vh'}}><button type="button" onClick={()=>setReviewer(v=>!v)}>{reviewer?'Passer en auteur':'Passer en relecteur'}</button><PageEditor roomId="fixture-room" sections={sections.map(s=>({...s,latest:s.latest?{...s.latest,own:!reviewer}:null}))} documents={[]} canEdit={!reviewer} canReview busy={false} run={run} uploadImage={async()=>null}/><OverlayHost/></main>
+ return <main style={{padding:16,minHeight:'100vh'}}><button type="button" onClick={()=>setReviewer(v=>!v)}>{reviewer?'Passer en auteur':'Passer en relecteur'}</button><PageEditor roomId="fixture-room" reviewers={[{id:'fixture-reviewer',name:'Relecteur fictif',self:reviewer},{id:'fixture-reviewer-2',name:'Autre relecteur fictif',self:false}]} sections={sections.map(s=>({...s,latest:s.latest?{...s.latest,own:!reviewer}:null}))} documents={[]} canEdit={!reviewer} canReview busy={false} run={run} uploadImage={async()=>null}/><OverlayHost/></main>
 }
