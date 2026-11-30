@@ -1,3 +1,27 @@
 {
-  "buildCommand": "npm run build:vercel"
+  "buildCommand": "npm run build:vercel",
+  "redirects": [
+    {
+      "source": "/connexion",
+      "has": [
+        {
+          "type": "host",
+          "value": "adc-investor-room.vercel.app"
+        }
+      ],
+      "destination": "https://dataroom.africandigitconsulting.com/connexion",
+      "permanent": false
+    },
+    {
+      "source": "/admin",
+      "has": [
+        {
+          "type": "host",
+          "value": "adc-investor-room.vercel.app"
+        }
+      ],
+      "destination": "https://dataroom.africandigitconsulting.com/admin",
+      "permanent": false
+    }
+  ]
 }

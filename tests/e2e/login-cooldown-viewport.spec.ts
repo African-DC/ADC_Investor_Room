@@ -1,0 +1,26 @@
+import {test,expect} from '@playwright/test'
+test('admin login fits a short desktop viewport and explains throttling',async({page})=>{
+ await page.setViewportSize({width:1365,height:632})
+ let sends=0
+ await page.route('**/api/auth/email-otp/send-verification-otp',async route=>{sends++;await route.fulfill({status:429,headers:{'retry-after':'60'},contentType:'application/json',body:JSON.stringify({code:'TOO_MANY_REQUESTS',message:'Too many requests'})})})
+ await page.goto('/connexion?next=%2Fadmin')
+ await page.getByRole('textbox',{name:'Adresse e-mail'}).fill('admin@example.com')
+ await page.getByRole('button',{name:'Recevoir mon accès'}).click()
+ await expect(page.getByRole('alert')).toContainText('Trop de demandes')
+ await expect(page.getByRole('button',{name:/Réessayer dans/})).toBeDisabled()
+ expect(sends).toBe(1)
+ await expect(page.locator('.login-security-note')).toBeInViewport()
+ await expect(page.locator('.journey-footer')).toBeInViewport()
+ expect(await page.evaluate(()=>document.documentElement.scrollHeight<=innerHeight+2)).toBe(true)
+ await page.getByRole('button',{name:'J’ai déjà reçu un code'}).click()
+ await expect(page.getByRole('textbox',{name:'Code reçu par e-mail'})).toBeVisible()
+ await page.getByRole('button',{name:'Demander un nouvel e-mail'}).click()
+ await expect(page.getByRole('button',{name:/Réessayer dans/})).toBeDisabled()
+})
+test('admin login fits a phone with no horizontal overflow',async({page})=>{
+ await page.setViewportSize({width:390,height:844})
+ await page.goto('/connexion?next=%2Fadmin')
+ await expect(page.getByRole('button',{name:'Recevoir mon accès'})).toBeInViewport()
+ await expect(page.locator('.journey-footer')).toBeInViewport()
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.documentElement.scrollHeight<=innerHeight+2)).toBe(true)
+})

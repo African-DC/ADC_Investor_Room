@@ -30,7 +30,7 @@ export async function authHandler(request:Request){
  if(!bridge)return new Response('Service unavailable',{status:503,headers:{'Cache-Control':'no-store'}})
  const response=await bridge.handler(request)
  const path=new URL(request.url).pathname
- if(path==='/api/auth/sign-in/email-otp'||path==='/api/auth/email-otp/send-verification-otp'||path==='/api/auth/magic-link/verify')console.info('[adc:auth] outcome',{path,status:response.status,hasSetCookie:response.headers.has('set-cookie')})
+ if(path==='/api/auth/sign-in/email-otp'||path==='/api/auth/email-otp/send-verification-otp'||path==='/api/auth/magic-link/verify'){const details={path,status:response.status,hasSetCookie:response.headers.has('set-cookie')};if(response.status>=400)console.warn('[adc:auth] outcome',details);else console.info('[adc:auth] outcome',details)}
  const headers=new Headers(response.headers)
  headers.set('Cache-Control','no-store')
  headers.set('Referrer-Policy','no-referrer')
