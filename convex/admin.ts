@@ -116,6 +116,28 @@ export const draft=mutation({args:{roomId:v.id('rooms'),slug:v.string(),category
  const {user}=await admin(ctx,a.roomId,'content:edit')
  return await ctx.runMutation(internal.stagingCms.draft,{...a,operatorId:user._id})
 }})
+const versionSummary=v.object({id:v.id('sectionVersions'),number:v.number(),state:v.string(),titleFr:v.string(),createdAt:v.number(),publishedAt:v.union(v.number(),v.null()),live:v.boolean(),latest:v.boolean(),restoredFromVersionId:v.union(v.id('sectionVersions'),v.null())})
+const versionContent=v.object({id:v.id('sectionVersions'),number:v.number(),titleFr:v.string(),titleEn:v.string(),bodyFr:v.string(),bodyEn:v.string(),blocksFr:v.union(v.string(),v.null()),blocksEn:v.union(v.string(),v.null()),source:v.string(),reviewNote:v.union(v.string(),v.null())})
+export async function readSectionHistory(ctx:QueryCtx,a:{roomId:Id<'rooms'>;sectionId:Id<'sections'>;before?:number;versionId?:Id<'sectionVersions'>}){
+ const section=await ctx.db.get(a.sectionId)
+ if(!section||section.roomId!==a.roomId)throw Error('Unavailable')
+ if(a.before!==undefined&&(!Number.isSafeInteger(a.before)||a.before<1))throw Error('Invalid cursor')
+ const rows=await ctx.db.query('sectionVersions').withIndex('by_section_version',q=>a.before===undefined?q.eq('sectionId',section._id):q.eq('sectionId',section._id).lt('version',a.before)).order('desc').take(9)
+ if(rows.some(row=>row.roomId!==a.roomId||row.sectionId!==section._id))throw Error('Unavailable')
+ const items=rows.slice(0,8).map(row=>({id:row._id,number:row.version,state:row.state,titleFr:row.titleFr,createdAt:row.createdAt,publishedAt:row.publishedAt??null,live:row._id===section.publishedVersionId,latest:row._id===section.latestVersionId,restoredFromVersionId:row.restoredFromVersionId??null}))
+ const row=a.versionId?await ctx.db.get(a.versionId):null
+ if(a.versionId&&(!row||row.roomId!==a.roomId||row.sectionId!==section._id))throw Error('Unavailable')
+ return {items,nextBefore:rows.length>8?items[items.length-1].number:null,detail:row?{id:row._id,number:row.version,titleFr:row.titleFr,titleEn:row.titleEn,bodyFr:row.bodyFr,bodyEn:row.bodyEn,blocksFr:row.blocksFr??null,blocksEn:row.blocksEn??null,source:row.source,reviewNote:row.reviewNote??null}:null}
+}
+export const sectionHistory=query({args:{roomId:v.id('rooms'),sectionId:v.id('sections'),before:v.optional(v.number()),versionId:v.optional(v.id('sectionVersions'))},returns:v.object({items:v.array(versionSummary),nextBefore:v.union(v.number(),v.null()),detail:v.union(versionContent,v.null())}),handler:async(ctx,a)=>{
+ const {membership}=await admin(ctx,a.roomId)
+ if(!membership.capabilities.includes('content:edit')&&!membership.capabilities.includes('content:review'))throw Error('Unauthorized')
+ return readSectionHistory(ctx,a)
+}})
+export const restoreVersion=mutation({args:{roomId:v.id('rooms'),sectionId:v.id('sections'),versionId:v.id('sectionVersions'),expectedVersionId:v.id('sectionVersions')},returns:v.id('sectionVersions'),handler:async(ctx,a):Promise<Id<'sectionVersions'>>=>{
+ const {user}=await admin(ctx,a.roomId,'content:edit')
+ return ctx.runMutation(internal.stagingCms.restoreVersion,{...a,operatorId:user._id})
+}})
 export const transition=mutation({args:{roomId:v.id('rooms'),versionId:v.id('sectionVersions'),action:v.union(v.literal('submit'),v.literal('publish'),v.literal('approve'),v.literal('changes'),v.literal('withdraw'),v.literal('assign')),note:v.optional(v.string()),assignedReviewerMembershipId:v.optional(v.union(v.id('stagingAdminMemberships'),v.null()))},handler:async(ctx,a):Promise<{ok:boolean}>=>{
  const {user}=await admin(ctx,a.roomId,a.action==='submit'||a.action==='withdraw'||a.action==='assign'?'content:edit':'content:review')
  const version=await ctx.db.get(a.versionId)

@@ -2,7 +2,8 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest'
 import {convexTest} from 'convex-test'
 import schema from '../convex/schema'
-import {internal} from '../convex/_generated/api'
+import {internal,api} from '../convex/_generated/api'
+import {readSectionHistory} from '../convex/admin'
 const modules=import.meta.glob(['../convex/**/*.*s','!../convex/**/*.test.ts'])
 beforeEach(()=>vi.stubEnv('ADC_STAGING_CMS','true'))
 afterEach(()=>vi.unstubAllEnvs())
@@ -56,4 +57,34 @@ it('assignment is room-scoped, rejects self and revoked reviewers, and never gra
  await t.mutation(internal.stagingCms.reviewDecision,{versionId,operatorId:'independent-reviewer',action:'approve'})
  expect((await t.run(ctx=>ctx.db.get(versionId)))?.state).toBe('approved')
  expect(await t.run(ctx=>ctx.db.query('accessGrants').collect())).toHaveLength(0)
+})
+
+it('restores historical content into a new draft, with strict scope and immutable live version',async()=>{
+ const t=convexTest(schema,modules)
+ const roomId=await t.mutation(internal.stagingCms.createRoom,{name:'Fixture',organizationId:'fixture',operatorId:'author'})
+ const other=await t.mutation(internal.stagingCms.createRoom,{name:'Other',organizationId:'fixture',operatorId:'author'})
+ const args={roomId,slug:'history',category:'company',order:1,titleFr:'Original',titleEn:'Original',bodyFr:'Ancien contenu',bodyEn:'Old content',source:'Fixture',operatorId:'author'}
+ const first=await t.mutation(internal.stagingCms.draft,args)
+ await t.mutation(internal.stagingCms.submit,{versionId:first,operatorId:'author'})
+ await t.mutation(internal.stagingCms.reviewDecision,{versionId:first,operatorId:'reviewer',action:'approve'})
+ await t.mutation(internal.stagingCms.publish,{versionId:first,operatorId:'reviewer'})
+ const latest=await t.mutation(internal.stagingCms.draft,{...args,titleFr:'Nouveau',expectedVersionId:first})
+ const sectionId=(await t.run(ctx=>ctx.db.get(first)))!.sectionId
+ const request={roomId,sectionId,versionId:first,expectedVersionId:latest,operatorId:'editor'}
+ await expect(t.query(api.admin.sectionHistory,{roomId,sectionId})).rejects.toThrow()
+ await expect(t.run(ctx=>readSectionHistory(ctx,{roomId:other,sectionId}))).rejects.toThrow('Unavailable')
+ await expect(t.mutation(internal.stagingCms.restoreVersion,{...request,roomId:other})).rejects.toThrow('Unavailable')
+ await expect(t.mutation(internal.stagingCms.restoreVersion,{...request,expectedVersionId:first})).rejects.toThrow('Version conflict')
+ await t.mutation(internal.stagingCms.submit,{versionId:latest,operatorId:'author'})
+ await expect(t.mutation(internal.stagingCms.restoreVersion,request)).rejects.toThrow('Withdraw review')
+ await t.mutation(internal.stagingCms.reviewDecision,{versionId:latest,operatorId:'author',action:'withdraw'})
+ const restored=await t.mutation(internal.stagingCms.restoreVersion,request)
+ const history=await t.run(ctx=>readSectionHistory(ctx,{roomId,sectionId,versionId:first}))
+ expect(history.items.map(v=>v.number)).toEqual([3,2,1])
+ expect(history.items[0].restoredFromVersionId).toBe(first);expect(history.items[2].live).toBe(true);expect(history.detail?.bodyFr).toBe('Ancien contenu')
+ const row=await t.run(ctx=>ctx.db.get(restored))
+ expect(row).toMatchObject({state:'draft',titleFr:'Original',authorId:'editor'})
+ expect(row?.reviewerId).toBeUndefined()
+ expect((await t.run(ctx=>ctx.db.get(sectionId)))?.publishedVersionId).toBe(first)
+ await expect(t.mutation(internal.stagingCms.publish,{versionId:restored,operatorId:'reviewer'})).rejects.toThrow()
 })
