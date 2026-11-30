@@ -118,19 +118,19 @@ export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,ca
   void transport.read(id).then(record=>{if(alive){recoveryStamp.current={key,value:record?.updatedAt??null};setRecovered({key,record,error:false})}}).catch(()=>{if(alive)setRecovered({key,record:null,error:true})})
   return()=>{alive=false}
  },[recoveryKey,section?.id])
- const [checkpoint,setCheckpoint]=useState<{key:string;status:'saved'|'error'}|null>(null)
+ const [checkpoint,setCheckpoint]=useState<{key:string;status:'saved'|'error';payload?:string}|null>(null)
  const recoveryPayload=JSON.stringify({titleFr:meta.titleFr,titleEn:meta.titleEn,source:meta.source,blocksFr:JSON.stringify(fr),blocksEn:JSON.stringify(en)})
  useEffect(()=>{
   const transport=recoveryRef.current,key=recoveryKey,id=section?.id,base=section?.latest?.id
   if(!transport||!key||!id||!base||!recoveryReady||candidate||!dirty||blocked||remoteChanged||recovered?.error||docTarget||!autoSave)return
   let alive=true
-  const timer=setTimeout(()=>{if(recoveryFlight.current||document.visibilityState!=='visible'||!navigator.onLine||recoveryStamp.current.key!==key)return;recoveryFlight.current=true;void transport.write(id,base,recoveryPayload,recoveryStamp.current.value).then(r=>{if(recoveryStamp.current.key===key)recoveryStamp.current.value=r.updatedAt;if(alive)setCheckpoint({key,status:'saved'})}).catch(()=>{if(alive)setCheckpoint({key,status:'error'})}).finally(()=>{recoveryFlight.current=false})},3000)
+  const timer=setTimeout(()=>{if(recoveryFlight.current||document.visibilityState!=='visible'||!navigator.onLine||recoveryStamp.current.key!==key)return;recoveryFlight.current=true;void transport.write(id,base,recoveryPayload,recoveryStamp.current.value).then(r=>{if(recoveryStamp.current.key===key)recoveryStamp.current.value=r.updatedAt;if(alive)setCheckpoint({key,status:'saved',payload:recoveryPayload})}).catch(()=>{if(alive)setCheckpoint({key,status:'error'})}).finally(()=>{recoveryFlight.current=false})},3000)
   return()=>{alive=false;clearTimeout(timer)}
  },[recoveryKey,section?.id,section?.latest?.id,recoveryReady,candidate,dirty,blocked,remoteChanged,recovered?.error,docTarget,autoSave,recoveryPayload])
  async function resolveRecovery(restore:boolean){
   const transport=recoveryRef.current,key=recoveryKey,id=section?.id,record=candidate
-  if(!transport||!key||!id||!record||blocked||dirty)return
-  if(!restore){try{if(!await transport.discard(id,record.updatedAt))throw Error('Conflict');recoveryStamp.current={key,value:null};setRecovered({key,record:null,error:false})}catch{setCheckpoint({key,status:'error'})}return}
+  if(!transport||!key||!id||!record||blocked||(restore&&dirty))return
+  if(!restore){if(!await ask('Supprimer cette copie privée de récupération ?'))return;try{if(!await transport.discard(id,record.updatedAt))throw Error('Conflict');recoveryStamp.current={key,value:null};setRecovered({key,record:null,error:false})}catch{setCheckpoint({key,status:'error'})}return}
   try{const payload=JSON.parse(record.payload) as {titleFr:string;titleEn:string;source:string;blocksFr:string;blocksEn:string};const a=parseBlocks(payload.blocksFr),b=parseBlocks(payload.blocksEn);if(!a||!b)throw Error('Invalid recovery');setMeta(m=>({...m,titleFr:payload.titleFr,titleEn:payload.titleEn,source:payload.source}));changeContent({fr:a,en:b});setDirty(true);setRecovered({key,record:null,error:false})}catch{setCheckpoint({key,status:'error'})}
  }
  const saveFlight=useRef(false)
@@ -191,8 +191,8 @@ export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,ca
    {!canEdit&&<div className="pe-notice" role="status"><Lock size={18}/><span><b>Accès en lecture / relecture.</b> Pour modifier le texte ou ajouter des photos, demandez le droit « Rédiger les pages » à un administrateur habilité.</span></div>}
 
    {editable&&<p className="pe-save-status" role="status" aria-live="polite">{saving?'Enregistrement en cours…':awaitingVersion?'Enregistré sur le serveur · actualisation de la version requise.':remoteChanged?'Conflit de version · sauvegarde automatique suspendue.':saveError?'Sauvegarde automatique suspendue après un échec.':dirty?(autoSave&&current!=='new'&&valid&&!docTarget?'Sauvegarde automatique après 10 secondes sans modification.':'Modifications non enregistrées.'):savedAt?'Brouillon enregistré sur le serveur.':autoSave&&current!=='new'?'Sauvegarde automatique activée.':''}</p>}
-   {candidate&&editable&&<div className="pe-notice" role="status"><span>Une copie privée de récupération est disponible pour cette page.</span><button type="button" className="be-add" disabled={blocked||dirty} onClick={()=>void resolveRecovery(true)}>Restaurer ma saisie</button><button type="button" className="be-add" disabled={blocked||dirty} onClick={()=>void resolveRecovery(false)}>Supprimer la copie</button></div>}
-   {dirty&&checkpoint?.key===recoveryKey&&<p className="pe-save-status" role="status">{checkpoint.status==='saved'?'Une copie privée de récupération a été confirmée.':'Copie de récupération non confirmée.'}</p>}
+   {candidate&&editable&&<div className="pe-notice" role="status"><span>Une copie privée de récupération est disponible pour cette page.</span><button type="button" className="be-add" disabled={blocked||dirty} onClick={()=>void resolveRecovery(true)}>Restaurer ma saisie</button><button type="button" className="be-add" disabled={blocked} onClick={()=>void resolveRecovery(false)}>Supprimer la copie</button></div>}
+   {dirty&&checkpoint?.key===recoveryKey&&<p className="pe-save-status" role="status">{checkpoint.status==='saved'?(checkpoint.payload===recoveryPayload?'Une copie privée de récupération a été confirmée.':'Les dernières modifications ne sont pas encore dans la copie privée.'):'Copie de récupération non confirmée.'}</p>}
    {saveError&&<p role="alert" className="pe-notice pe-error">Enregistrement non confirmé. Vos modifications sont conservées ici. Vérifiez votre connexion et vos droits avant de réessayer.</p>}
    {canEdit&&dirty&&!valid&&<p role="status" className="pe-notice">À renseigner avant l’enregistrement : {missing.join(', ')}.</p>}
    {editable&&<details key={current} className="pe-settings" open={current==='new'}><summary>Réglages de la page</summary><div className="pe-settings-grid">
