@@ -67,12 +67,18 @@ const adminDocumentValidator=v.object({id:v.id('documents'),titleFr:v.string(),t
 const normalizeTitle=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim()
 /** Private bounded library: category/status via indexes, title matching within each scanned page. */
 export const documentPage=query({
- args:{roomId:v.id('rooms'),cursor:v.union(v.null(),v.string()),status:v.optional(documentStatus),category:v.optional(v.string()),search:v.optional(v.string())},
+ args:{roomId:v.id('rooms'),cursor:v.union(v.null(),v.string()),status:v.optional(documentStatus),category:v.optional(v.string()),search:v.optional(v.string()),ids:v.optional(v.array(v.string()))},
  returns:v.object({items:v.array(adminDocumentValidator),cursor:v.union(v.null(),v.string()),done:v.boolean()}),
  handler:async(ctx,a)=>{
   const {user,membership}=await admin(ctx,a.roomId)
   if(!membership.capabilities.some(c=>c==='content:edit'||c==='content:review'||c==='access:manage'))throw Error('Unauthorized')
   if(a.category!==undefined&&!(pdfCategories as readonly string[]).includes(a.category)||a.search!==undefined&&a.search.length>180||a.cursor!==null&&a.cursor.length>8192)throw Error('Invalid filters')
+  if(a.ids!==undefined){
+   if(a.ids.length>50||a.ids.some(id=>id.length>64)||a.cursor!==null||a.status!==undefined||a.category!==undefined||a.search!==undefined)throw Error('Invalid reference lookup')
+   const rows=await Promise.all([...new Set(a.ids)].map(async raw=>{const id=ctx.db.normalizeId('documents',raw);return id?await ctx.db.get(id):null}))
+   const items=await Promise.all(rows.filter((d):d is Doc<'documents'>=>d!==null&&d.roomId===a.roomId).map(d=>adminDocumentItem(ctx,d,user._id)))
+   return {items,cursor:null,done:true}
+  }
   const status=a.status,category=a.category
   const q=status&&category?ctx.db.query('documents').withIndex('by_room_status_category',q=>q.eq('roomId',a.roomId).eq('status',status).eq('category',category)):
    status?ctx.db.query('documents').withIndex('by_room_status',q=>q.eq('roomId',a.roomId).eq('status',status)):

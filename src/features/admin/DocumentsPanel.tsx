@@ -7,9 +7,10 @@ import type { AccessApplicant } from './DocumentAccess'
 import './document-library.css'
 import { DocumentUpload } from './DocumentUpload'
 import type { AdminCommand } from './contracts'
-type Doc={id:string;titleFr:string;titleEn:string;category:string;status:string;version:{id:string;number:number;scanStatus:string;scanMethod?:string|null;sha256?:string;sizeBytes:number;own:boolean}|null}
+export type LibraryDocument={id:string;titleFr:string;titleEn:string;category:string;status:string;version:{id:string;number:number;scanStatus:string;scanMethod?:string|null;sha256?:string;sizeBytes:number;own:boolean}|null}
+type Doc=LibraryDocument
 type DocStatus='draft'|'published'|'archived'
-type PageInput={cursor:string|null;status?:DocStatus;category?:string;search?:string}
+type PageInput={cursor:string|null;status?:DocStatus;category?:string;search?:string;ids?:string[]}
 type DocumentPage={items:Doc[];cursor:string|null;done:boolean}
 export type DocumentPageLoader=(input:PageInput)=>Promise<DocumentPage>
 const cat:Record<string,string>={company:'Entreprise',products:'Produits',investment:'Investissement',finance:'Finances',traction:'Traction',team:'Équipe',technology:'Technologie',legal:'Juridique',compliance:'Conformité',other:'Autre'}
