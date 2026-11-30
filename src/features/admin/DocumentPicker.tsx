@@ -19,7 +19,7 @@ export function DocumentPicker({loadPage,revision,lang='fr',onPick,disabled=fals
   void loader.current({...filters,cursor}).then(page=>{if(!alive)return;if(!page.done&&(!page.cursor||page.cursor===cursor))throw Error('Invalid continuation');setResult({...key,page})}).catch(()=>{if(alive)setResult({...key,page:null})})
   return()=>{alive=false}
  },[open,revision,filters,cursor,attempt])
- const current=result?.revision===revision&&result.filters===filters&&result.cursor===cursor&&result.attempt===attempt?result:null
+ const current=result&&result.revision===revision&&result.filters===filters&&result.cursor===cursor&&result.attempt===attempt?result:null
  const page=current?.page
  const toggle=()=>{if(!open){setFilters({});setSearch('');setCategory('');setStatus(undefined);setResult(null)}setOpen(v=>!v)}
  const submit=()=>setFilters({search:search.trim()||undefined,category:category||undefined,status})

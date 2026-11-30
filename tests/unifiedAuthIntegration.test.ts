@@ -302,6 +302,7 @@ it('upload retries are scoped to the authorized room and actor and commit only o
  await t.mutation(internal.admin.revokeMembership,{roomId,authUserId:sess.user.id})
  await expect(actor.query(api.admin.publishedPreview,{roomId})).rejects.toThrow()
  await expect(actor.query(api.admin.documentPage,{roomId,cursor:null})).rejects.toThrow()
+ await expect(actor.query(api.admin.documentPage,{roomId,cursor:null,ids:[first]})).rejects.toThrow()
  await expect(actor.mutation(api.documents.findUpload,meta)).rejects.toThrow()
 })
 
