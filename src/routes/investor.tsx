@@ -13,7 +13,13 @@ import {LiveConvex,liveConvexEnabled} from '../lib/LiveConvex'
 import {useConvex,useConvexAuth} from 'convex/react'
 import type {ComponentProps} from 'react'
 const headers=()=>({'Cache-Control':'private, no-store','Vary':'Cookie, Authorization','Referrer-Policy':'no-referrer'})
-const roomSearch=z.object({roomId:z.string().max(128).optional()})
+const roomSearch=z.object({roomId:z.string().max(128).optional(),adminPreview:z.boolean().optional()})
+const getAdminPreview=createServerFn({method:'GET'}).validator(z.object({roomId:z.string().min(1).max(128)})).handler(async({data})=>{
+ setResponseHeaders(new Headers(headers()))
+ const bridge=getAuthBridge()
+ if(!bridge||process.env.ADC_STAGING_ADMIN_UI!=='true')return null
+ try{if(!await bridge.getToken())return null;const result=await bridge.fetchAuthQuery(api.admin.publishedPreview,{roomId:data.roomId as Id<'rooms'>});return result?{...result,documents:process.env.ADC_DOCUMENTS_ENABLED==='true'?result.documents:[],metrics:[],qaEnabled:false,questions:[],analytics:null,aiEnabled:false,aiExternal:false}:null}catch{return null}
+})
 const getOverview=createServerFn({method:'GET'}).validator(roomSearch).handler(async({data})=>{
  setResponseHeaders(new Headers(headers()))
  const bridge=getAuthBridge()
@@ -67,10 +73,13 @@ const askIntelligence=createServerFn({method:'POST'}).validator(z.object({roomId
  }catch{return unavailable}
 })
 export const Route=createFileRoute('/investor')({headers,validateSearch:roomSearch,beforeLoad:async({search})=>{
- const data=await getOverview({data:search});if(!data)throw redirect({to:'/connexion',search:{next:'/investor'}});return {overview:data}
+ if(search.adminPreview){const preview=search.roomId?await getAdminPreview({data:{roomId:search.roomId}}):null;return {overview:null,adminPreview:preview,previewRequested:true as const}}
+ const data=await getOverview({data:search});if(!data)throw redirect({to:'/connexion',search:{next:'/investor'}});return {overview:data,adminPreview:null,previewRequested:false as const}
 },component:Page})
 function Page(){
- const {overview}=Route.useRouteContext()
+ const {overview,adminPreview,previewRequested}=Route.useRouteContext()
+ if(previewRequested){if(!adminPreview)return <main className="dr-empty"><h1>Aperçu indisponible</h1><p>Vérifiez votre session administrative et vos droits de rédaction ou de relecture.</p><a className="dr-btn" href="/admin">Retour à l’administration</a></main>;return <InvestorRoom key={'admin-preview-'+adminPreview.room.id} adminPreview initial={adminPreview} refresh={id=>id?getAdminPreview({data:{roomId:id}}):Promise.resolve(null)} acceptNda={async()=>({ok:false})} questionRead={async()=>null} questionSend={async()=>({ok:false})} engagement={async()=>({ok:false})} intelligence={async()=>({status:'unavailable',sources:[]})}/>}
+ if(!overview)return null
  return <InvestorTransport flags={overview.transportFlags} key={overview.room?.id??'none'} initial={overview} refresh={roomId=>getOverview({data:{roomId}})} acceptNda={(roomId,version)=>accept({data:{roomId,version,accepted:true}})} questionRead={(roomId,questionId)=>questionRead({data:{roomId,questionId}})} engagement={(data)=>engagement({data})} intelligence={data=>askIntelligence({data})} questionSend={(roomId,a)=>a.kind==='close'?Promise.resolve({ok:false}):questionSend({data:{...a,roomId}})}/>
 }
 

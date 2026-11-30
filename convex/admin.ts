@@ -9,6 +9,10 @@ import type { AdminCapability } from './lib/adminPolicy'
 import { v } from 'convex/values'
 import { requireMfa } from './mfa'
 import { imagesFor,imageIdsIn } from './media'
+import { currentPublication } from './lib/roomPolicy'
+import { parseBlocks } from '../src/features/blocks/schema'
+import { z } from 'zod'
+import { MAX_UPLOAD } from '../src/features/documents/uploadRules'
 const cap=v.union(v.literal('investors:read'),v.literal('access:manage'),v.literal('content:edit'),v.literal('content:review'),v.literal('finance:edit'),v.literal('finance:review'),v.literal('crm:read'),v.literal('crm:edit'),v.literal('qa:read'),v.literal('qa:reply'),v.literal('analytics:read'),v.literal('technical:read'))
 function enabled(){return process.env.ADC_STAGING_ADMIN_UI==='true'&&process.env.ADC_STAGING_CMS==='true'}
 export async function admin(ctx:QueryCtx|MutationCtx,roomId:Id<'rooms'>,capability?:AdminCapability){
@@ -69,6 +73,11 @@ export async function readDashboard(ctx:QueryCtx,a:{roomId:Id<'rooms'>},actor:Aw
    applicants.push({id:p._id,name:p.name,email:p.email,organization:p.organization??'',grants:grants.map(g=>({id:g._id,capability:g.capability,resourceId:g.resourceId??null,effect:g.effect,startsAt:g.startsAt??null,expiresAt:g.expiresAt??null,revokedAt:g.revokedAt??null}))})
   }
  }
+ const reviewers:{id:string;name:string;self:boolean}[]=[]
+ if(capabilities.includes('content:edit')||capabilities.includes('content:review')){
+  const members=await ctx.db.query('stagingAdminMemberships').withIndex('by_room',q=>q.eq('roomId',a.roomId)).take(101)
+  if(members.length<=100)for(const m of members){if(!hasAdminCapability(m,m.authUserId,a.roomId,'content:review'))continue;const u=await authComponent.getAnyUserById(ctx,m.authUserId).catch(()=>null);if(!u?.emailVerified)continue;reviewers.push({id:m._id,name:u.name?.trim()||'Relecteur '+(reviewers.length+1),self:m.authUserId===user._id})}
+ }
  const sections=[]
  if(capabilities.includes('content:edit')||capabilities.includes('content:review')||capabilities.includes('access:manage')||capabilities.includes('finance:edit')||capabilities.includes('finance:review')){
   const rows=await ctx.db.query('sections').withIndex('by_room',q=>q.eq('roomId',a.roomId)).take(101)
@@ -76,7 +85,8 @@ export async function readDashboard(ctx:QueryCtx,a:{roomId:Id<'rooms'>},actor:Aw
   for(const section of rows){
    const version=section.latestVersionId?await ctx.db.get(section.latestVersionId):null
    const canEdit=capabilities.includes('content:edit')||capabilities.includes('content:review')
-   sections.push({id:section._id,slug:section.slug,category:section.category,order:section.order,published:!!section.publishedVersionId,latest:canEdit&&version&&version.roomId===a.roomId&&version.sectionId===section._id?{id:version._id,number:version.version,state:version.state,titleFr:version.titleFr,titleEn:version.titleEn,bodyFr:version.bodyFr,bodyEn:version.bodyEn,blocksFr:version.blocksFr??null,blocksEn:version.blocksEn??null,source:version.source,own:version.authorId===user._id}:null})
+   const live=canEdit&&section.publishedVersionId?await ctx.db.get(section.publishedVersionId):null
+   sections.push({id:section._id,slug:section.slug,category:section.category,order:section.order,published:!!section.publishedVersionId,publishedNumber:live?.sectionId===section._id?live.version:null,latest:canEdit&&version&&version.roomId===a.roomId&&version.sectionId===section._id?{id:version._id,number:version.version,state:version.state,titleFr:version.titleFr,titleEn:version.titleEn,bodyFr:version.bodyFr,bodyEn:version.bodyEn,blocksFr:version.blocksFr??null,blocksEn:version.blocksEn??null,source:version.source,reviewNote:version.reviewNote??null,assignedReviewerMembershipId:version.assignedReviewerMembershipId??null,own:version.authorId===user._id}:null})
   }
  }
  const documents=[]
@@ -88,8 +98,38 @@ export async function readDashboard(ctx:QueryCtx,a:{roomId:Id<'rooms'>},actor:Aw
   }
  }
  const images=await imagesFor(ctx,room._id,sections.flatMap(s=>s.latest?[...imageIdsIn(s.latest.blocksFr),...imageIdsIn(s.latest.blocksEn)]:[]))
- return {room:{id:room._id,name:room.name,description:room.description??'',status:room.status},capabilities,applicants,sections,documents,images}
+ return {room:{id:room._id,name:room.name,description:room.description??'',status:room.status},capabilities,applicants,sections,documents,images,reviewers}
 }
+// Administrative read-only preview. Never impersonates a real investor or grants access.
+export async function readPublishedPreview(ctx:QueryCtx,roomId:Id<'rooms'>){
+ const room=await ctx.db.get(roomId)
+ if(!room||room.status==='archived')return null
+ const rows=await ctx.db.query('sections').withIndex('by_room',q=>q.eq('roomId',roomId)).take(101)
+ if(rows.length>100)throw Error('Pagination required')
+ const sections=[]
+ for(const section of rows){
+  const version=section.publishedVersionId?await ctx.db.get(section.publishedVersionId):null
+  const projection=currentPublication(section,version)
+  if(projection&&version)sections.push({...projection,versionId:version._id,slug:section.slug,category:section.category,order:section.order})
+ }
+ const images=await imagesFor(ctx,roomId,sections.flatMap(s=>[...imageIdsIn(s.blocksFr),...imageIdsIn(s.blocksEn)]))
+ const docs=await ctx.db.query('documents').withIndex('by_room',q=>q.eq('roomId',roomId)).take(101)
+ if(docs.length>100)throw Error('Pagination required')
+ const documents=[]
+ for(const d of docs){
+  if(d.status!=='published'||!d.currentVersionId)continue
+  const version=await ctx.db.get(d.currentVersionId)
+  if(!version||version.roomId!==roomId||version.documentId!==d._id||version.state!=='published'||version.scanStatus!=='clean'||version.mime!=='application/pdf'||!version.storageId||!Number.isSafeInteger(version.sizeBytes)||version.sizeBytes<=0||version.sizeBytes>MAX_UPLOAD)continue
+  documents.push({id:d._id,titleFr:d.titleFr,titleEn:d.titleEn,category:d.category,version:version.version,sizeBytes:version.sizeBytes,download:false})
+ }
+ const selected={id:room._id,name:room.name}
+ return {name:'ADC',rooms:[selected],room:selected,nda:null,sections:sections.sort((a,b)=>a.order-b.order),images,documents}
+}
+export const publishedPreview=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>{
+ const {membership}=await admin(ctx,a.roomId)
+ if(!membership.capabilities.includes('content:edit')&&!membership.capabilities.includes('content:review'))throw Error('Unauthorized')
+ return readPublishedPreview(ctx,a.roomId)
+}})
 export const dashboard=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>readDashboard(ctx,a,await admin(ctx,a.roomId))})
 export const grant=mutation({args:{roomId:v.id('rooms'),profileId:v.id('investorProfiles'),capability:v.union(v.literal('room:read'),v.literal('section:read')),sectionId:v.optional(v.id('sections')),effect:v.union(v.literal('allow'),v.literal('deny')),expiresAt:v.optional(v.number())},handler:async(ctx,a):Promise<Id<'accessGrants'>>=>{
  const {user}=await admin(ctx,a.roomId,'access:manage')
@@ -106,16 +146,41 @@ export const revoke=mutation({args:{roomId:v.id('rooms'),grantId:v.id('accessGra
  if(!grant||grant.roomId!==a.roomId)throw new Error('Unavailable')
  await ctx.runMutation(internal.stagingCms.revoke,{grantId:a.grantId,operatorId:user._id});return {ok:true}
 }})
-export const draft=mutation({args:{roomId:v.id('rooms'),slug:v.string(),category:v.string(),order:v.number(),titleFr:v.string(),titleEn:v.string(),bodyFr:v.string(),bodyEn:v.string(),blocksFr:v.optional(v.string()),blocksEn:v.optional(v.string()),source:v.string()},handler:async(ctx,a):Promise<Id<'sectionVersions'>>=>{
+export const draft=mutation({args:{roomId:v.id('rooms'),slug:v.string(),category:v.string(),order:v.number(),titleFr:v.string(),titleEn:v.string(),bodyFr:v.string(),bodyEn:v.string(),blocksFr:v.optional(v.string()),blocksEn:v.optional(v.string()),source:v.string(),expectedVersionId:v.union(v.id('sectionVersions'),v.null())},handler:async(ctx,a):Promise<Id<'sectionVersions'>>=>{
  const {user}=await admin(ctx,a.roomId,'content:edit')
  return await ctx.runMutation(internal.stagingCms.draft,{...a,operatorId:user._id})
 }})
-export const transition=mutation({args:{roomId:v.id('rooms'),versionId:v.id('sectionVersions'),action:v.union(v.literal('submit'),v.literal('publish'))},handler:async(ctx,a):Promise<{ok:boolean}>=>{
- const {user}=await admin(ctx,a.roomId,a.action==='submit'?'content:edit':'content:review')
+const versionSummary=v.object({id:v.id('sectionVersions'),number:v.number(),state:v.string(),titleFr:v.string(),createdAt:v.number(),publishedAt:v.union(v.number(),v.null()),live:v.boolean(),latest:v.boolean(),restoredFromVersionId:v.union(v.id('sectionVersions'),v.null())})
+const versionContent=v.object({id:v.id('sectionVersions'),number:v.number(),titleFr:v.string(),titleEn:v.string(),bodyFr:v.string(),bodyEn:v.string(),blocksFr:v.union(v.string(),v.null()),blocksEn:v.union(v.string(),v.null()),source:v.string(),reviewNote:v.union(v.string(),v.null())})
+export async function readSectionHistory(ctx:QueryCtx,a:{roomId:Id<'rooms'>;sectionId:Id<'sections'>;before?:number;versionId?:Id<'sectionVersions'>}){
+ const section=await ctx.db.get(a.sectionId)
+ if(!section||section.roomId!==a.roomId)throw Error('Unavailable')
+ if(a.before!==undefined&&(!Number.isSafeInteger(a.before)||a.before<1))throw Error('Invalid cursor')
+ const rows=await ctx.db.query('sectionVersions').withIndex('by_section_version',q=>a.before===undefined?q.eq('sectionId',section._id):q.eq('sectionId',section._id).lt('version',a.before)).order('desc').take(9)
+ if(rows.some(row=>row.roomId!==a.roomId||row.sectionId!==section._id))throw Error('Unavailable')
+ const items=rows.slice(0,8).map(row=>({id:row._id,number:row.version,state:row.state,titleFr:row.titleFr,createdAt:row.createdAt,publishedAt:row.publishedAt??null,live:row._id===section.publishedVersionId,latest:row._id===section.latestVersionId,restoredFromVersionId:row.restoredFromVersionId??null}))
+ const row=a.versionId?await ctx.db.get(a.versionId):null
+ if(a.versionId&&(!row||row.roomId!==a.roomId||row.sectionId!==section._id))throw Error('Unavailable')
+ return {items,nextBefore:rows.length>8?items[items.length-1].number:null,detail:row?{id:row._id,number:row.version,titleFr:row.titleFr,titleEn:row.titleEn,bodyFr:row.bodyFr,bodyEn:row.bodyEn,blocksFr:row.blocksFr??null,blocksEn:row.blocksEn??null,source:row.source,reviewNote:row.reviewNote??null}:null}
+}
+export const sectionHistory=query({args:{roomId:v.id('rooms'),sectionId:v.id('sections'),before:v.optional(v.number()),versionId:v.optional(v.id('sectionVersions'))},returns:v.object({items:v.array(versionSummary),nextBefore:v.union(v.number(),v.null()),detail:v.union(versionContent,v.null())}),handler:async(ctx,a)=>{
+ const {membership}=await admin(ctx,a.roomId)
+ if(!membership.capabilities.includes('content:edit')&&!membership.capabilities.includes('content:review'))throw Error('Unauthorized')
+ return readSectionHistory(ctx,a)
+}})
+export const restoreVersion=mutation({args:{roomId:v.id('rooms'),sectionId:v.id('sections'),versionId:v.id('sectionVersions'),expectedVersionId:v.id('sectionVersions')},returns:v.id('sectionVersions'),handler:async(ctx,a):Promise<Id<'sectionVersions'>>=>{
+ const {user}=await admin(ctx,a.roomId,'content:edit')
+ return ctx.runMutation(internal.stagingCms.restoreVersion,{...a,operatorId:user._id})
+}})
+export const transition=mutation({args:{roomId:v.id('rooms'),versionId:v.id('sectionVersions'),action:v.union(v.literal('submit'),v.literal('publish'),v.literal('approve'),v.literal('changes'),v.literal('withdraw'),v.literal('assign')),note:v.optional(v.string()),assignedReviewerMembershipId:v.optional(v.union(v.id('stagingAdminMemberships'),v.null()))},handler:async(ctx,a):Promise<{ok:boolean}>=>{
+ const {user}=await admin(ctx,a.roomId,a.action==='submit'||a.action==='withdraw'||a.action==='assign'?'content:edit':'content:review')
  const version=await ctx.db.get(a.versionId)
  if(!version||version.roomId!==a.roomId)throw new Error('Unavailable')
- if(a.action==='submit')await ctx.runMutation(internal.stagingCms.submit,{versionId:a.versionId,operatorId:user._id})
- else await ctx.runMutation(internal.stagingCms.publish,{versionId:a.versionId,operatorId:user._id})
+ if((a.action==='submit'||a.action==='assign')&&a.assignedReviewerMembershipId){const candidate=await ctx.db.get(a.assignedReviewerMembershipId);if(!candidate||!hasAdminCapability(candidate,candidate.authUserId,a.roomId,'content:review')||candidate.authUserId===version.authorId)throw Error('Reviewer unavailable');const u=await authComponent.getAnyUserById(ctx,candidate.authUserId).catch(()=>null);if(!u?.emailVerified)throw Error('Reviewer unavailable')}
+ if(a.action==='submit')await ctx.runMutation(internal.stagingCms.submit,{versionId:a.versionId,operatorId:user._id,assignedReviewerMembershipId:a.assignedReviewerMembershipId})
+ else if(a.action==='assign'){if(a.assignedReviewerMembershipId===undefined)throw Error('Reviewer selection required');await ctx.runMutation(internal.stagingCms.assignReviewer,{versionId:a.versionId,operatorId:user._id,assignedReviewerMembershipId:a.assignedReviewerMembershipId})}
+ else if(a.action==='publish')await ctx.runMutation(internal.stagingCms.publish,{versionId:a.versionId,operatorId:user._id})
+ else await ctx.runMutation(internal.stagingCms.reviewDecision,{versionId:a.versionId,operatorId:user._id,action:a.action,note:a.note})
  return {ok:true}
 }})
 export const archive=mutation({args:{roomId:v.id('rooms'),sectionId:v.id('sections')},handler:async(ctx,a):Promise<{ok:boolean}>=>{
@@ -134,9 +199,11 @@ export const grantDocument=mutation({args:{roomId:v.id('rooms'),profileId:v.id('
  return await ctx.runMutation(internal.documents.grant,{roomId:a.roomId,documentId:a.documentId,authUserId:profile.authUserId,capability:a.capability,effect:a.effect,expiresAt:a.expiresAt,operatorId:user._id})
 }})
 
-export const technicalAccess=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>{
+export const technicalAccess=query({args:{roomId:v.id('rooms'),slug:v.optional(v.string())},handler:async(ctx,a)=>{
  const {membership}=await admin(ctx,a.roomId,'technical:read')
- return {canDraft:membership.capabilities.includes('content:edit')}
+ const canDraft=membership.capabilities.includes('content:edit')
+ const section=canDraft&&a.slug?await ctx.db.query('sections').withIndex('by_room_slug',q=>q.eq('roomId',a.roomId).eq('slug',a.slug!)).unique():null
+ return {canDraft,expectedVersionId:section?.latestVersionId??null}
 }})
 
 // Room lifecycle: identity and MFA are verified by the public wrappers; a creator cannot escalate its source membership.
@@ -169,4 +236,45 @@ export const updateRoom=mutation({args:{roomId:v.id('rooms'),name:v.string(),des
  await ctx.db.patch(room._id,{name,description})
  await ctx.db.insert('auditLogs',{actorId:user._id,event:'room.settings_updated',resourceId:room._id,at:Date.now()})
  return {id:room._id,name,description,status:room.status}
+}})
+
+const recoveryTtl=7*86400000
+const recoveryPayload=z.object({titleFr:z.string().max(180),titleEn:z.string().max(180),source:z.string().max(2000),blocksFr:z.string().max(250000),blocksEn:z.string().max(250000)}).strict()
+async function recoveryScope(ctx:QueryCtx|MutationCtx,roomId:Id<'rooms'>,sectionId:Id<'sections'>){
+ const {user}=await admin(ctx,roomId,'content:edit')
+ const section=await ctx.db.get(sectionId),room=await ctx.db.get(roomId)
+ if(!section||section.roomId!==roomId||!room||room.status==='archived'||!section.latestVersionId)throw Error('Unavailable')
+ const latest=await ctx.db.get(section.latestVersionId)
+ if(!latest||latest.roomId!==roomId||latest.sectionId!==sectionId||latest.state==='review'||latest.state==='approved')throw Error('Unavailable')
+ const row=await ctx.db.query('editorialRecovery').withIndex('by_author_section',q=>q.eq('authorId',user._id).eq('sectionId',sectionId)).unique()
+ if(row&&row.roomId!==roomId)throw Error('Unavailable')
+ return {user,latest,row}
+}
+export const recoveryRead=query({args:{roomId:v.id('rooms'),sectionId:v.id('sections')},handler:async(ctx,a)=>{
+ const {row}=await recoveryScope(ctx,a.roomId,a.sectionId)
+ return row&&row.expiresAt>Date.now()?{payload:row.payload,updatedAt:row.updatedAt,baseVersionId:row.baseVersionId}:null
+}})
+export const recoveryWrite=mutation({args:{roomId:v.id('rooms'),sectionId:v.id('sections'),baseVersionId:v.id('sectionVersions'),payload:v.string(),expectedUpdatedAt:v.union(v.number(),v.null())},handler:async(ctx,a)=>{
+ const {user,latest,row}=await recoveryScope(ctx,a.roomId,a.sectionId)
+ if(latest._id!==a.baseVersionId||a.payload.length>510000)throw Error('Version conflict')
+ const now=Date.now(),active=row&&row.expiresAt>now?row:null
+ if((active?.updatedAt??null)!==a.expectedUpdatedAt)throw Error('Recovery conflict')
+ const input=recoveryPayload.parse(JSON.parse(a.payload))
+ const fr=parseBlocks(input.blocksFr),en=parseBlocks(input.blocksEn)
+ if(!fr||!en)throw Error('Invalid recovery')
+ for(const block of [...fr,...en])if(block.type==='document'&&block.documentId){const id=ctx.db.normalizeId('documents',block.documentId),doc=id?await ctx.db.get(id):null;if(!doc||doc.roomId!==a.roomId)throw Error('Invalid document reference')}
+ const updatedAt=Math.max(now,(row?.updatedAt??0)+1)
+ const fields={roomId:a.roomId,sectionId:a.sectionId,authorId:user._id,baseVersionId:a.baseVersionId,payload:JSON.stringify({...input,blocksFr:JSON.stringify(fr),blocksEn:JSON.stringify(en)}),updatedAt,expiresAt:now+recoveryTtl}
+ if(row)await ctx.db.patch(row._id,fields);else await ctx.db.insert('editorialRecovery',fields)
+ return {updatedAt}
+}})
+export const recoveryDiscard=mutation({args:{roomId:v.id('rooms'),sectionId:v.id('sections'),updatedAt:v.number()},handler:async(ctx,a)=>{
+ const {row}=await recoveryScope(ctx,a.roomId,a.sectionId)
+ if(!row||row.updatedAt!==a.updatedAt)return false
+ await ctx.db.delete(row._id);return true
+}})
+export const purgeRecovery=internalMutation({args:{},handler:async(ctx)=>{
+ const rows=await ctx.db.query('editorialRecovery').withIndex('by_expiry',q=>q.lte('expiresAt',Date.now())).take(100)
+ for(const row of rows)await ctx.db.delete(row._id)
+ return rows.length
 }})

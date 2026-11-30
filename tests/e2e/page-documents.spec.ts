@@ -56,3 +56,28 @@ test('document importer stays inside the selected block and never jumps to top',
  await block.getByRole('button',{name:'Fermer',exact:true}).click()
  await expect(block.getByRole('region',{name:'Importation PDF'})).toHaveCount(0)
 })
+
+for(const width of [320,1440])test('inline batch retains confirmed PDFs and retries only failed ones at '+width,async({page})=>{
+ test.setTimeout(90000)
+ await page.setViewportSize({width,height:844})
+ let first=0,second=0
+ await page.route('**/api/documents/upload?roomId=*',async route=>{
+  const body=route.request().postData()??'',one=body.includes('États_financiers_2026.pdf')||body.includes('Financial statements 2026')
+  if(one)first++;else second++
+  const fail=!one&&second===1
+  await route.fulfill({status:fail?400:201,contentType:'application/json',body:JSON.stringify(fail?{ok:false}:{ok:true,documentId:one?'batch-first':'batch-second'})})
+ })
+ await page.goto('/dev-preview?state=admin#pages')
+ await page.getByRole('button',{name:'Importer un document',exact:true}).click()
+ await page.getByLabel('Choisir des fichiers PDF').setInputFiles([pdf('États_financiers_2026.pdf'),pdf('Rapport technique.pdf')])
+ await page.getByRole('button',{name:'Importer et joindre le lot (2)',exact:true}).click()
+ await expect(page.locator('[data-document-id="batch-first"] .bk-doc')).toBeVisible()
+ await expect(page.getByText('Certains fichiers ont échoué.',{exact:false})).toBeVisible()
+ await page.getByRole('button',{name:'Importer et joindre',exact:true}).click()
+ await expect(page.locator('[data-document-id="batch-second"] .bk-doc')).toBeVisible()
+ await expect(page.locator('[data-document-id="batch-first"] .bk-doc')).toBeVisible()
+ expect(first).toBe(1);expect(second).toBe(2)
+ await page.getByRole('button',{name:'EN',exact:true}).click()
+ await expect(page.locator('[data-document-id="batch-first"] .bk-doc')).toContainText('Financial statements 2026')
+ await expect(page.locator('[data-document-id="batch-second"] .bk-doc')).toContainText('Technical report')
+})

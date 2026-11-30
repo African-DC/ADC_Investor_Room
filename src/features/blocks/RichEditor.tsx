@@ -4,7 +4,7 @@ import StarterKit from '@tiptap/starter-kit'
 import { TextStyle,Color,FontFamily,FontSize } from '@tiptap/extension-text-style'
 import TextAlign from '@tiptap/extension-text-align'
 import Highlight from '@tiptap/extension-highlight'
-import { useState } from 'react'
+import { useEffect,useState } from 'react'
 import { Bold,Italic,Underline,Strikethrough,Code,Heading2,Heading3,Pilcrow,List,ListOrdered,Quote,Minus,AlignLeft,AlignCenter,AlignRight,AlignJustify,Link2,Unlink,Eraser,Undo2,Redo2,Highlighter,Baseline,Check,X } from 'lucide-react'
 import { FONTS,SIZES,COLORS,HIGHLIGHTS,safeHref,sanitizeRich } from './rich'
 import type { RichNode } from './rich'
@@ -15,6 +15,7 @@ export function richExtensions(){return [
 export function RichEditor({value,onChange}:{value:RichNode;onChange:(doc:RichNode)=>void}){
  const [format,setFormat]=useState(false)
  const editor=useEditor({extensions:richExtensions(),content:value,immediatelyRender:false,editorProps:{attributes:{class:'rt rt-edit','aria-label':'Texte riche'}},onUpdate:({editor})=>{try{onChange(sanitizeRich(editor.getJSON()))}catch{/* keep last valid */}}})
+ useEffect(()=>{if(!editor||editor.isDestroyed)return;try{if(JSON.stringify(sanitizeRich(editor.getJSON()))!==JSON.stringify(sanitizeRich(value)))editor.commands.setContent(value,{emitUpdate:false})}catch{/* preserve last valid document */}},[editor,value])
  if(!editor)return <div className="rte rte-loading"/>
  return <div className="rte"><div className="rte-format"><button type="button" className="be-add" aria-expanded={format} onClick={()=>setFormat(v=>!v)}><Bold size={14}/>Mise en forme</button></div>{format&&<Toolbar editor={editor}/>}<EditorContent editor={editor}/></div>
 }

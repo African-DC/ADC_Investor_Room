@@ -70,6 +70,12 @@ const history=createServerFn({method:'GET'}).validator(z.object({roomId:z.string
  if(!bridge||!adminAllowed())return null
  try{return await bridge.fetchAuthQuery(api.crm.history,{roomId:data.roomId as Id<'rooms'>,profileId:data.profileId as Id<'investorProfiles'>})}catch{return null}
 })
+const sectionHistory=createServerFn({method:'GET'}).validator(z.object({roomId:z.string().min(1).max(128),sectionId:z.string().min(1).max(128),before:z.number().int().positive().optional(),versionId:z.string().min(1).max(128).optional()})).handler(async({data})=>{
+ setResponseHeaders(new Headers(headers()))
+ const bridge=getAuthBridge()
+ if(!bridge||!adminAllowed())return null
+ try{return await bridge.fetchAuthQuery(api.admin.sectionHistory,{roomId:data.roomId as Id<'rooms'>,sectionId:data.sectionId as Id<'sections'>,before:data.before,versionId:data.versionId as Id<'sectionVersions'>|undefined})}catch{return null}
+})
 const questionRead=createServerFn({method:'GET'}).validator(z.object({roomId:z.string().max(128),questionId:z.string().max(128)})).handler(async({data})=>{
  setResponseHeaders(new Headers(headers()))
  const bridge=getAuthBridge()
@@ -82,7 +88,7 @@ const technical=createServerFn({method:'POST'}).validator(z.object({roomId:z.str
  if(!bridge||!origin||getRequestHeader('origin')!==origin||!adminAllowed()||process.env.ADC_GITHUB_REPORTING_ENABLED!=='true')return null
  const roomId=data.roomId as Id<'rooms'>
  try{
-  const rights=await bridge.fetchAuthQuery(api.admin.technicalAccess,{roomId})
+  const rights=await bridge.fetchAuthQuery(api.admin.technicalAccess,{roomId,slug:data.draft?'technical-'+data.key:undefined})
   if(data.draft&&!rights.canDraft)return null
   const target=targetsFor(process.env.ADC_GITHUB_TARGETS,roomId).find(t=>t.key===data.key)
   if(!target)return null
@@ -90,13 +96,31 @@ const technical=createServerFn({method:'POST'}).validator(z.object({roomId:z.str
   const current=await bridge.fetchAuthQuery(api.admin.technicalAccess,{roomId})
   if(data.draft){
    if(!current.canDraft)return null
-   await bridge.fetchAuthMutation(api.admin.draft,{roomId,slug:'technical-'+target.key,category:'technology',order:target.order,...draftText(snapshot),source:'GitHub REST metadata · '+target.repo+' · '+snapshot.observedAt+' · latest release and up to 30 recently updated closed PRs'})
+   await bridge.fetchAuthMutation(api.admin.draft,{roomId,slug:'technical-'+target.key,category:'technology',order:target.order,...draftText(snapshot),expectedVersionId:rights.expectedVersionId,source:'GitHub REST metadata · '+target.repo+' · '+snapshot.observedAt+' · latest release and up to 30 recently updated closed PRs'})
   }
   return {snapshot,drafted:data.draft}
  }catch{return null}
 })
 const mfaCode=z.object({code:z.string().trim().min(6).max(12)})
 const sameOrigin=()=>{const origin=process.env.ADC_APP_ORIGIN;return !!origin&&getRequestHeader('origin')===origin}
+
+const recoveryKey=z.object({roomId:z.string().min(1).max(128),sectionId:z.string().min(1).max(128)})
+const recoveryRead=createServerFn({method:'GET'}).validator(recoveryKey).handler(async({data})=>{
+ setResponseHeaders(new Headers(headers()))
+ const bridge=getAuthBridge();if(!bridge||!adminAllowed())throw Error('Unavailable')
+ return bridge.fetchAuthQuery(api.admin.recoveryRead,{roomId:data.roomId as Id<'rooms'>,sectionId:data.sectionId as Id<'sections'>})
+})
+const recoveryWrite=createServerFn({method:'POST'}).validator(recoveryKey.extend({baseVersionId:z.string().min(1).max(128),payload:z.string().max(510000),expectedUpdatedAt:z.number().finite().nullable()})).handler(async({data})=>{
+ setResponseHeaders(new Headers(headers()))
+ const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())throw Error('Unavailable')
+ return bridge.fetchAuthMutation(api.admin.recoveryWrite,{...data,roomId:data.roomId as Id<'rooms'>,sectionId:data.sectionId as Id<'sections'>,baseVersionId:data.baseVersionId as Id<'sectionVersions'>})
+})
+const recoveryDiscard=createServerFn({method:'POST'}).validator(recoveryKey.extend({updatedAt:z.number().finite()})).handler(async({data})=>{
+ setResponseHeaders(new Headers(headers()))
+ const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())throw Error('Unavailable')
+ return bridge.fetchAuthMutation(api.admin.recoveryDiscard,{...data,roomId:data.roomId as Id<'rooms'>,sectionId:data.sectionId as Id<'sections'>})
+})
+
 const mfaBegin=createServerFn({method:'POST'}).handler(async()=>{
  setResponseHeaders(new Headers(headers()))
  const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())return null
@@ -158,7 +182,7 @@ const touch=createServerFn({method:'POST'}).handler(async()=>{
 export const Route=createFileRoute('/admin')({headers,validateSearch:search,beforeLoad:async({search})=>{
  const state=await load({data:search});if(!state)throw redirect({to:'/connexion',search:{next:'/admin'}});return {state}
 },component:Page})
-function Page(){const {state}=Route.useRouteContext();if(state.problem)return <AdminProblem problem={state.problem}/>;if(state.mfa)return <DeferredPanel><MfaGate status={state.mfa} begin={()=>mfaBegin()} confirm={code=>mfaConfirm({data:{code}})} verify={code=>mfaVerify({data:{code}})}/></DeferredPanel>;return <DeferredPanel><AdminTransport uploadImage={f=>uploadImage({data:{...f,roomId:state.dashboard.room.id}})} reviewUrl={documentId=>reviewUrl({data:{roomId:state.dashboard.room.id,documentId}})} createLink={d=>createLink({data:{...d,roomId:state.dashboard.room.id}})} key={state.dashboard.room.id} initial={state} verifySession={()=>verifySession({data:{roomId:state.dashboard.room.id}})} touch={()=>touch()} reload={async()=>{const next=await load({data:{roomId:state.dashboard.room.id}});if(next?.problem==='throttled')throw Error('rate-limit');if(next?.problem==='unavailable')throw Error('Temporary refresh failure');return next&&!next.mfa&&!next.problem?next:null}} command={data=>command({data})} history={profileId=>history({data:{roomId:state.dashboard.room.id,profileId}})} questionRead={questionId=>questionRead({data:{roomId:state.dashboard.room.id,questionId}})} technical={(key,draft)=>technical({data:{roomId:state.dashboard.room.id,key,draft}})}/></DeferredPanel>}
+function Page(){const {state}=Route.useRouteContext();if(state.problem)return <AdminProblem problem={state.problem}/>;if(state.mfa)return <DeferredPanel><MfaGate status={state.mfa} begin={()=>mfaBegin()} confirm={code=>mfaConfirm({data:{code}})} verify={code=>mfaVerify({data:{code}})}/></DeferredPanel>;return <DeferredPanel><AdminTransport uploadImage={f=>uploadImage({data:{...f,roomId:state.dashboard.room.id}})} reviewUrl={documentId=>reviewUrl({data:{roomId:state.dashboard.room.id,documentId}})} createLink={d=>createLink({data:{...d,roomId:state.dashboard.room.id}})} key={state.dashboard.room.id} initial={state} verifySession={()=>verifySession({data:{roomId:state.dashboard.room.id}})} touch={()=>touch()} reload={async()=>{const next=await load({data:{roomId:state.dashboard.room.id}});if(next?.problem==='throttled')throw Error('rate-limit');if(next?.problem==='unavailable')throw Error('Temporary refresh failure');return next&&!next.mfa&&!next.problem?next:null}} command={data=>command({data})} recovery={{read:sectionId=>recoveryRead({data:{roomId:state.dashboard.room.id,sectionId}}),write:(sectionId,baseVersionId,payload,expectedUpdatedAt)=>recoveryWrite({data:{roomId:state.dashboard.room.id,sectionId,baseVersionId,payload,expectedUpdatedAt}}),discard:(sectionId,updatedAt)=>recoveryDiscard({data:{roomId:state.dashboard.room.id,sectionId,updatedAt}})}} sectionHistory={(sectionId,before,versionId)=>sectionHistory({data:{roomId:state.dashboard.room.id,sectionId,before,versionId}})} history={profileId=>history({data:{roomId:state.dashboard.room.id,profileId}})} questionRead={questionId=>questionRead({data:{roomId:state.dashboard.room.id,questionId}})} technical={(key,draft)=>technical({data:{roomId:state.dashboard.room.id,key,draft}})}/></DeferredPanel>}
 function AdminTransport(props:ComponentProps<typeof AdminRoom>){
  if(!liveConvexEnabled())return <AdminRoom {...props}/>
  return <LiveConvex><SocketAdmin {...props}/></LiveConvex>
