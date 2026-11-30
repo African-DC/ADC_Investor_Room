@@ -33,7 +33,7 @@ export async function uploadDocument(request:Request){
   const result=await uploaded.json() as {storageId?:unknown}
   if(typeof result.storageId!=='string'||result.storageId.length>128)return response(502)
   // Server-only upload URL and storage ID. Failed registration leaves a private orphan for reconciliation.
-  await bridge.fetchAuthMutation(api.documents.completeUpload,{roomId:roomId as Id<'rooms'>,titleFr,titleEn,category,storageId:result.storageId as Id<'_storage'>,sha256,sizeBytes:bytes.length,secret})
-  return response(201,true)
+  const documentId=await bridge.fetchAuthMutation(api.documents.completeUpload,{roomId:roomId as Id<'rooms'>,titleFr,titleEn,category,storageId:result.storageId as Id<'_storage'>,sha256,sizeBytes:bytes.length,secret})
+  return Response.json({ok:true,documentId},{status:201,headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}})
  }catch{return response(400)}
 }

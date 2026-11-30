@@ -27,3 +27,15 @@ it('unscanned document cannot publish, requires separate operator, storage hash/
  expect(await t.query(api.documents.list,{roomId})).toEqual([])
  expect(await t.mutation(api.documents.authorizeDelivery,{roomId,documentId,download:false,deliverySecret:'wrong'})).toBeNull()
 })
+
+it('page drafts accept only same-room document references',async()=>{
+ const t=convexTest(schema,modules)
+ const roomId=await t.mutation(internal.stagingCms.createRoom,{name:'Fixture',organizationId:'fixture',operatorId:'author'})
+ const other=await t.mutation(internal.stagingCms.createRoom,{name:'Other fixture',organizationId:'fixture',operatorId:'author'})
+ const file=await storePdf(t)
+ const documentId=await t.mutation(internal.documents.registerDraft,{roomId,titleFr:'PDF fictif',titleEn:'Fixture PDF',category:'legal',operatorId:'author',...file})
+ const blocks=JSON.stringify([{id:'document1',type:'document',documentId,caption:''}])
+ const args={slug:'documents',category:'documents',order:1,titleFr:'Documents',titleEn:'Documents',bodyFr:'Documents joints',bodyEn:'Attached documents',blocksFr:blocks,blocksEn:blocks,source:'Fixture',operatorId:'author'}
+ await expect(t.mutation(internal.stagingCms.draft,{...args,roomId:other})).rejects.toThrow('Invalid document reference')
+ await expect(t.mutation(internal.stagingCms.draft,{...args,roomId})).resolves.toBeTruthy()
+})
