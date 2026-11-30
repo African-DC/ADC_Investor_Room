@@ -13,9 +13,10 @@ export function richExtensions(){return [
  TextStyle,Color,FontFamily,FontSize,TextAlign.configure({types:['heading','paragraph']}),Highlight.configure({multicolor:true}),
 ]}
 export function RichEditor({value,onChange}:{value:RichNode;onChange:(doc:RichNode)=>void}){
+ const [format,setFormat]=useState(false)
  const editor=useEditor({extensions:richExtensions(),content:value,immediatelyRender:false,editorProps:{attributes:{class:'rt rt-edit','aria-label':'Texte riche'}},onUpdate:({editor})=>{try{onChange(sanitizeRich(editor.getJSON()))}catch{/* keep last valid */}}})
  if(!editor)return <div className="rte rte-loading"/>
- return <div className="rte"><Toolbar editor={editor}/><EditorContent editor={editor}/></div>
+ return <div className="rte"><div className="rte-format"><button type="button" className="be-add" aria-expanded={format} onClick={()=>setFormat(v=>!v)}><Bold size={14}/>Mise en forme</button></div>{format&&<Toolbar editor={editor}/>}<EditorContent editor={editor}/></div>
 }
 function Toolbar({editor}:{editor:Editor}){
  const st=useEditorState({editor,selector:({editor:e})=>({bold:e.isActive('bold'),italic:e.isActive('italic'),underline:e.isActive('underline'),strike:e.isActive('strike'),code:e.isActive('code'),h2:e.isActive('heading',{level:2}),h3:e.isActive('heading',{level:3}),p:e.isActive('paragraph'),ul:e.isActive('bulletList'),ol:e.isActive('orderedList'),quote:e.isActive('blockquote'),link:e.isActive('link'),font:String(e.getAttributes('textStyle').fontFamily??''),size:String(e.getAttributes('textStyle').fontSize??''),align:(['center','right','justify'].find(a=>e.isActive({textAlign:a}))??'left'),undo:e.can().undo(),redo:e.can().redo()})})
