@@ -67,26 +67,36 @@ const adminDocumentValidator=v.object({id:v.id('documents'),titleFr:v.string(),t
 const normalizeTitle=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim()
 /** Private bounded library: category/status via indexes, title matching within each scanned page. */
 export const documentPage=query({
- args:{roomId:v.id('rooms'),cursor:v.union(v.null(),v.string()),status:v.optional(documentStatus),category:v.optional(v.string()),search:v.optional(v.string()),ids:v.optional(v.array(v.string()))},
+ args:{roomId:v.id('rooms'),cursor:v.union(v.null(),v.string()),status:v.optional(documentStatus),category:v.optional(v.string()),search:v.optional(v.string()),ids:v.optional(v.array(v.string())),purpose:v.optional(v.literal('finance'))},
  returns:v.object({items:v.array(adminDocumentValidator),cursor:v.union(v.null(),v.string()),done:v.boolean()}),
  handler:async(ctx,a)=>{
   const {user,membership}=await admin(ctx,a.roomId)
-  if(!membership.capabilities.some(c=>c==='content:edit'||c==='content:review'||c==='access:manage'))throw Error('Unauthorized')
+  const financial=a.purpose==='finance'
+  if(financial?!membership.capabilities.some(c=>c==='finance:edit'||c==='finance:review'):!membership.capabilities.some(c=>c==='content:edit'||c==='content:review'||c==='access:manage'))throw Error('Unauthorized')
+  if(financial&&a.status!==undefined&&a.status!=='published')throw Error('Invalid evidence filter')
+  const project=async(d:Doc<'documents'>)=>{
+   if(financial){
+    if(d.status!=='published'||!d.currentVersionId)return null
+    const version=await ctx.db.get(d.currentVersionId)
+    if(!version||version.roomId!==a.roomId||version.documentId!==d._id||version.state!=='published'||version.scanStatus!=='clean')return null
+   }
+   return adminDocumentItem(ctx,d,user._id)
+  }
   if(a.category!==undefined&&!(pdfCategories as readonly string[]).includes(a.category)||a.search!==undefined&&a.search.length>180||a.cursor!==null&&a.cursor.length>8192)throw Error('Invalid filters')
   if(a.ids!==undefined){
    if(a.ids.length>50||a.ids.some(id=>id.length>64)||a.cursor!==null||a.status!==undefined||a.category!==undefined||a.search!==undefined)throw Error('Invalid reference lookup')
    const rows=await Promise.all([...new Set(a.ids)].map(async raw=>{const id=ctx.db.normalizeId('documents',raw);return id?await ctx.db.get(id):null}))
-   const items=await Promise.all(rows.filter((d):d is Doc<'documents'>=>d!==null&&d.roomId===a.roomId).map(d=>adminDocumentItem(ctx,d,user._id)))
+   const items=(await Promise.all(rows.filter((d):d is Doc<'documents'>=>d!==null&&d.roomId===a.roomId).map(project))).filter(item=>item!==null)
    return {items,cursor:null,done:true}
   }
-  const status=a.status,category=a.category
+  const status=financial?'published':a.status,category=a.category
   const q=status&&category?ctx.db.query('documents').withIndex('by_room_status_category',q=>q.eq('roomId',a.roomId).eq('status',status).eq('category',category)):
    status?ctx.db.query('documents').withIndex('by_room_status',q=>q.eq('roomId',a.roomId).eq('status',status)):
    category?ctx.db.query('documents').withIndex('by_room_category',q=>q.eq('roomId',a.roomId).eq('category',category)):
    ctx.db.query('documents').withIndex('by_room',q=>q.eq('roomId',a.roomId))
   const page=await q.order('desc').paginate({cursor:a.cursor,numItems:25})
   const needle=normalizeTitle(a.search??'')
-  const items=await Promise.all(page.page.filter(d=>!needle||normalizeTitle(d.titleFr).includes(needle)||normalizeTitle(d.titleEn).includes(needle)).map(d=>adminDocumentItem(ctx,d,user._id)))
+  const items=(await Promise.all(page.page.filter(d=>!needle||normalizeTitle(d.titleFr).includes(needle)||normalizeTitle(d.titleEn).includes(needle)).map(project))).filter(item=>item!==null)
   return {items,cursor:page.isDone?null:page.continueCursor,done:page.isDone}
  }
 })
