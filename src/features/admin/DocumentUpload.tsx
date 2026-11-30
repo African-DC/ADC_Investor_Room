@@ -33,7 +33,7 @@ export function DocumentUpload({roomId,onUploaded,compact=false,initialCategory=
   }
   setRows(old=>old.map(x=>x.id===r.id?{...x,document:confirmed,state:'success'}:x));count++
  }
- setNotice(attachmentFailed?'PDF enregistré en brouillon mais non joint à la page. Réessayez le rattachement, sans renvoyer le fichier.':uploadFailed?'Import interrompu sur un PDF en échec. Réessayez ce fichier pour reprendre le lot dans son ordre.':cancel.current?'Import interrompu après le fichier en cours. '+count+' PDF terminé(s). Reprenez les fichiers restants.':count?count+' PDF enregistré(s) en brouillon. Vérification requise avant publication.':'Aucun import confirmé. Réessayez les fichiers en échec.')
+ setNotice(attachmentFailed?'PDF enregistré en brouillon mais non joint à la page. Réessayez le rattachement, sans renvoyer le fichier.':uploadFailed&&pending.length>1?'Import interrompu sur un PDF en échec. Réessayez ce fichier pour reprendre le lot dans son ordre.':cancel.current?'Import interrompu après le fichier en cours. '+count+' PDF terminé(s). Reprenez les fichiers restants.':count?count+' PDF enregistré(s) en brouillon. Vérification requise avant publication.':'Aucun import confirmé. Réessayez les fichiers en échec.')
  }finally{uploadFlight.current=false;setBusy(false);onBusyChange?.(false)}
  if(count===pending.length&&!attachmentFailed)onBatchComplete?.()
  }
