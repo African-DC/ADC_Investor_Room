@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {Bell} from 'lucide-react'
 type Notice={id:string;sectionId:string;versionId:string;kind:'review'|'changes'|'approved'|'published';title:string;number:number;createdAt:number;read:boolean}
 type NoticeResult={items:Notice[];limited:boolean}
-export type NoticeTransport={load:()=>Promise<NoticeResult>;markRead:(id:string)=>Promise<{ok:boolean}>;subscribe?:(onResult:(r:NoticeResult|null)=>void)=>()=>void}
+export type NoticeTransport={load:()=>Promise<NoticeResult>;markRead:(id:string,createdAt:number)=>Promise<{ok:boolean}>;subscribe?:(onResult:(r:NoticeResult|null)=>void)=>()=>void}
 const labels:Record<Notice['kind'],string>={review:'Relecture demandée',changes:'Corrections demandées',approved:'Page approuvée',published:'Page publiée'}
 export function EditorialNotifications({transport,disabled,refreshKey,openPage}:{transport:NoticeTransport;disabled:boolean;refreshKey:unknown;openPage:(id:string)=>Promise<void>}){
  const [open,setOpen]=useState(false),[result,setResult]=useState<NoticeResult|null>(null),[error,setError]=useState(false),[loading,setLoading]=useState(true),[pending,setPending]=useState<string|null>(null),[retry,setRetry]=useState(0)
@@ -24,7 +24,7 @@ export function EditorialNotifications({transport,disabled,refreshKey,openPage}:
   setPending(notice.id);setError(false)
   try{
    if(navigate){if(disabled)throw Error('Unavailable');await openPage(notice.sectionId)}
-   if(!notice.read){const response=await ref.current.markRead(notice.id);if(!response.ok)throw Error('Unavailable');setResult(old=>old?{...old,items:old.items.map(n=>n.id===notice.id?{...n,read:true}:n)}:null)}
+   if(!notice.read){const response=await ref.current.markRead(notice.id,notice.createdAt);if(!response.ok)throw Error('Unavailable');setResult(old=>old?{...old,items:old.items.map(n=>n.id===notice.id&&n.createdAt===notice.createdAt?{...n,read:true}:n)}:null)}
   }catch{setError(true)}finally{setPending(null)}
  }
  const unread=result?.items.filter(n=>!n.read).length

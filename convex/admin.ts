@@ -290,7 +290,7 @@ export const purgeRecovery=internalMutation({args:{},handler:async(ctx)=>{
 type EditorialNotice=Doc<'editorialNotifications'>
 async function notifyEditor(ctx:MutationCtx,version:Doc<'sectionVersions'>,recipientId:string,kind:EditorialNotice['kind']){
  const prior=await ctx.db.query('editorialNotifications').withIndex('by_version_recipient_kind',q=>q.eq('versionId',version._id).eq('recipientId',recipientId).eq('kind',kind)).unique()
- const createdAt=Date.now(),fields={roomId:version.roomId,sectionId:version.sectionId,versionId:version._id,recipientId,kind,createdAt,expiresAt:createdAt+30*86400000}
+ const createdAt=Math.max(Date.now(),(prior?.createdAt??0)+1),fields={roomId:version.roomId,sectionId:version.sectionId,versionId:version._id,recipientId,kind,createdAt,expiresAt:createdAt+30*86400000}
  if(prior)await ctx.db.patch(prior._id,{...fields,readAt:undefined});else await ctx.db.insert('editorialNotifications',fields)
 }
 async function editorialNoticeActor(ctx:QueryCtx|MutationCtx,roomId:Id<'rooms'>){
@@ -319,9 +319,9 @@ export const editorialNotices=query({args:{roomId:v.id('rooms')},handler:async(c
  }
  return {items,limited:rows.length>50}
 }})
-export const readEditorialNotice=mutation({args:{roomId:v.id('rooms'),noticeId:v.id('editorialNotifications')},handler:async(ctx,a)=>{
+export const readEditorialNotice=mutation({args:{roomId:v.id('rooms'),noticeId:v.id('editorialNotifications'),createdAt:v.number()},handler:async(ctx,a)=>{
  const actor=await editorialNoticeActor(ctx,a.roomId),notice=await ctx.db.get(a.noticeId)
- if(!notice||!await activeNotice(ctx,notice,actor,a.roomId))throw Error('Unavailable')
+ if(!notice||notice.createdAt!==a.createdAt||!await activeNotice(ctx,notice,actor,a.roomId))throw Error('Unavailable')
  if(notice.readAt===undefined)await ctx.db.patch(notice._id,{readAt:Date.now()})
  return {ok:true}
 }})
