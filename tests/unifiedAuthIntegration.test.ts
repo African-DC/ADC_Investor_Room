@@ -191,6 +191,37 @@ it('upload retries are scoped to the authorized room and actor and commit only o
  expect(intentional).not.toBe(first)
  expect(await t.run(async ctx=>(await ctx.db.query('documents').withIndex('by_room',q=>q.eq('roomId',roomId)).collect()).length)).toBe(2)
  expect(await t.run(async ctx=>(await ctx.db.query('auditLogs').withIndex('by_actor',q=>q.eq('actorId',sess.user.id)).collect()).filter(x=>x.event==='document.uploaded').length)).toBe(2)
+ // Both competing storage objects remain intact; exactly one is unreferenced.
+ const archived=await t.run(async ctx=>{
+  const d=(await ctx.db.get(intentional))!,version=(await ctx.db.get(d.currentVersionId!))!
+  await ctx.db.patch(d._id,{status:'archived'});await ctx.db.patch(version._id,{state:'archived'})
+  return version.storageId
+ })
+ const extra=await t.run(ctx=>ctx.storage.store(new Blob(['fixture'],{type:'text/plain'})))
+ const current=await t.query(internal.documents.auditStorage,{cursor:null,asOf:Date.now()})
+ expect(current.referenced).toBe(2);expect(current.recent).toBe(1);expect(current.other).toBe(1);expect(current.candidates).toEqual([])
+ const mature=await t.query(internal.documents.auditStorage,{cursor:null,asOf:Date.now()+24*60*60*1000+1000})
+ expect(mature.candidates).toHaveLength(1);expect(mature.candidateBytes).toBe(bytes.length)
+ expect([storageId,secondStorage]).toContain(mature.candidates[0].storageId)
+ expect(mature.candidates[0].storageId).not.toBe(archived);expect(mature.candidates[0].storageId).not.toBe(extra)
+ expect(await t.run(ctx=>ctx.db.system.get(mature.candidates[0].storageId))).not.toBeNull()
  await t.mutation(internal.admin.revokeMembership,{roomId,authUserId:sess.user.id})
  await expect(actor.mutation(api.documents.findUpload,meta)).rejects.toThrow()
+})
+
+it('storage inventory is bounded and can resume with an opaque cursor without deleting files',async()=>{
+ const {t}=setup()
+ const ids=await t.run(async ctx=>{
+  const rows=[]
+  for(let i=0;i<51;i++)rows.push(await ctx.storage.store(new Blob(['%PDF-1.4 '+i],{type:'application/pdf'})))
+  return rows
+ })
+ const asOf=Date.now()+24*60*60*1000+1000
+ const first=await t.query(internal.documents.auditStorage,{cursor:null,asOf})
+ expect(first.scanned).toBe(50);expect(first.done).toBe(false)
+ const second=await t.query(internal.documents.auditStorage,{cursor:first.cursor,asOf})
+ expect(second.scanned).toBe(1);expect(second.done).toBe(true)
+ expect(new Set([...first.candidates,...second.candidates].map(x=>x.storageId))).toEqual(new Set(ids))
+ await expect(t.query(internal.documents.auditStorage,{cursor:null,asOf:NaN})).rejects.toThrow()
+ expect(await t.run(ctx=>ctx.db.system.get(ids[0]))).not.toBeNull()
 })
