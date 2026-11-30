@@ -355,6 +355,17 @@ export const runScheduledPublications=internalMutation({args:{},returns:v.number
  const now=Date.now()
  const due=await ctx.db.query('sectionVersions').withIndex('by_schedule_status_at',q=>q.eq('scheduleStatus','pending').lte('scheduledAt',now)).take(10)
  for(const version of due){
+  try{await ctx.runMutation(internal.admin.publishScheduledVersion,{versionId:version._id})}catch{
+   await ctx.db.patch(version._id,{scheduleStatus:'blocked'})
+   await ctx.db.insert('auditLogs',{actorId:'editorial-scheduler',event:'staging.section.schedule_blocked',resourceId:version._id,at:now})
+  }
+ }
+ return due.length
+}})
+export const publishScheduledVersion=internalMutation({args:{versionId:v.id('sectionVersions')},returns:v.boolean(),handler:async(ctx,a):Promise<boolean>=>{
+  if(!enabled())return false
+  const version=await ctx.db.get(a.versionId),now=Date.now()
+  if(!version||version.scheduleStatus!=='pending'||version.scheduledAt===undefined||version.scheduledAt>now)return false
   const room=await ctx.db.get(version.roomId),section=await ctx.db.get(version.sectionId)
   const actorId=version.scheduledBy,reviewerId=version.reviewerId
   const publisher=actorId?await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',actorId).eq('roomId',version.roomId)).unique():null
@@ -366,12 +377,11 @@ export const runScheduledPublications=internalMutation({args:{},returns:v.number
   if(!eligible||!actorId||!publisherUser?.emailVerified||!reviewerUser?.emailVerified){
    await ctx.db.patch(version._id,{scheduleStatus:'blocked'})
    await ctx.db.insert('auditLogs',{actorId:'editorial-scheduler',event:'staging.section.schedule_blocked',resourceId:version._id,at:now})
-   continue
+   return false
   }
   await ctx.runMutation(internal.stagingCms.publish,{versionId:version._id,operatorId:actorId})
   const next=await ctx.db.get(version._id)
   const author=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',version.authorId).eq('roomId',version.roomId)).unique()
   if(next&&hasAdminCapability(author,version.authorId,version.roomId,'content:edit'))await notifyEditor(ctx,next,version.authorId,'published')
- }
- return due.length
+ return true
 }})
