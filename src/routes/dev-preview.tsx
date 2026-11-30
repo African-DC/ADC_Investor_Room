@@ -107,7 +107,8 @@ function EditorialHistoryFixture(){
 
 function AutoSaveFixture(){
  const [latest,setLatest]=useState({id:'autosave-v1',number:1,state:'draft',titleFr:'Page de test',titleEn:'Fixture page',bodyFr:'Texte fictif',bodyEn:'Fixture text',source:'Fixture',own:true,blocksFr:null as string|null,blocksEn:null as string|null})
- const [writes,setWrites]=useState(0),[fail,setFail]=useState(false)
+ const [writes,setWrites]=useState(0),[fail,setFail]=useState(false),[ready,setReady]=useState(false)
+ useEffect(()=>{setReady(true)},[])
  const section:EditorSection={id:'autosave-section',slug:'autosave-fixture',category:'company',order:1,published:false,latest}
  async function run(c:AdminCommand,onSuccess?:(receipt?:{draftVersionId?:string})=>void){
   if(c.kind!=='draft')return
@@ -117,5 +118,5 @@ function AutoSaveFixture(){
   setLatest({...latest,id,number:latest.number+1,titleFr:c.titleFr,titleEn:c.titleEn,bodyFr:c.bodyFr,bodyEn:c.bodyEn,source:c.source,blocksFr:c.blocksFr??null,blocksEn:c.blocksEn??null})
   onSuccess?.({draftVersionId:id})
  }
- return <main style={{padding:16,minHeight:'100vh'}}><p role="status">Écritures fictives : {writes}</p><button onClick={()=>setFail(v=>!v)}>{fail?'Autoriser les écritures':'Simuler un échec'}</button><button onClick={()=>setLatest(v=>({...v,id:'external-'+(v.number+1),number:v.number+1,titleFr:'Version concurrente'}))}>Simuler une modification distante</button><PageEditor roomId="fixture-room" sections={[section]} documents={[]} canEdit canReview busy={false} run={run} autoSaveDefault uploadImage={async()=>null}/><OverlayHost/></main>
+ return <main style={{padding:16,minHeight:'100vh'}}><p role="status">Écritures fictives : {writes}</p><button disabled={!ready} onClick={()=>setFail(v=>!v)}>{fail?'Autoriser les écritures':'Simuler un échec'}</button><button onClick={()=>setLatest(v=>({...v,id:'external-'+(v.number+1),number:v.number+1,titleFr:'Version concurrente'}))}>Simuler une modification distante</button><PageEditor roomId="fixture-room" sections={[section]} documents={[]} canEdit canReview busy={false} run={run} autoSaveDefault uploadImage={async()=>null}/><OverlayHost/></main>
 }
