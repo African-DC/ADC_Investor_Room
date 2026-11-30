@@ -17,7 +17,7 @@ test('all admin views stay inside the compact viewport',async({page})=>{
  expect((await page.locator('.adm-top').boundingBox())!.height).toBeLessThan(80)
  expect((await page.locator('.adm-side').boundingBox())!.width).toBeLessThan(245)
  for(const name of ['Paramètres des salles','Équipe ADC','Pages','Accord de confidentialité','Documents','Accès & invitations','CRM','Questions','Notifications e-mail','Finances','Statistiques','Rapports techniques']){
-  await page.locator('.adm-side').getByRole('button',{name:new RegExp(name.replace('&','&'))}).first().click()
+  await page.locator('.adm-side .adm-nav').filter({has:page.locator('span').getByText(name,{exact:true})}).click()
   await expect(page.locator('.adm-top h1')).toHaveText(name)
   await expect.poll(()=>page.locator('.adm-body').evaluate(el=>el.scrollWidth<=el.clientWidth+2)).toBe(true)
   expect(await page.evaluate(()=>document.documentElement.scrollHeight<=innerHeight+2&&document.documentElement.scrollWidth<=innerWidth+2)).toBe(true)
