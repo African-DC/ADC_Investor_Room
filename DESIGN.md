@@ -4,3 +4,6 @@ Canonical design system: [docs/DESIGN.md](docs/DESIGN.md). Use existing ADC oran
 
 ## Pages (Operate)
 A single white document surface, inline title and text editing, contextual add and block menus, structured block preview with local settings, PDF importer at its block. Use one dedicated investor preview rather than split view. Adapt to container width, keyboard and touch; preserve review, access and save semantics.
+
+## Adaptive viewport density
+Use full available private workspace width (up to 1600px), compact 34–44px navigation rows depending on pointer and width, 12px spacing, and restrained headings. On wide public welcome screens use a side-by-side logo and copy/CTA rather than a tall vertical stack; preserve all text. Private shells occupy 100dvh with independently scrollable navigation and main content. Never use CSS zoom, scaling, fixed content clipping or a global font-size reduction to fit screens. Retain natural scroll for long articles, editor, forms, keyboard and accessibility. Regression targets include 1365×632, 1024×600 and 390×844; test with real content or synthetic fixtures before production.
