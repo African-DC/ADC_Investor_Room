@@ -250,6 +250,8 @@ for(const width of [390,1365])test('batch selection and room clipboard across pa
  await page.getByRole('button',{name:'Copier la sélection'}).click()
  await expect(page.getByRole('group',{name:'Presse-papiers de la salle'})).toContainText('2 bloc(s)')
  await page.getByRole('button',{name:'Nouvelle page',exact:true}).click()
+ await expect(page.getByRole('textbox',{name:'Titre français'})).toHaveValue('')
+ await expect(units).toHaveCount(1)
  await units.first().getByPlaceholder('Écrivez votre texte…').fill('Destination')
  await units.first().getByRole('button',{name:'Ajouter un bloc',exact:true}).click()
  await page.getByRole('menuitem',{name:/Coller ici/}).click()
