@@ -1,5 +1,5 @@
 import { createFileRoute,notFound } from '@tanstack/react-router'
-import { StrictMode,useEffect,useState } from 'react'
+import { StrictMode,useEffect,useState,useRef } from 'react'
 import {useConvex} from 'convex/react'
 import {LiveConvex} from '../lib/LiveConvex'
 import { InvestorRoom } from '../features/portal/InvestorRoom'
@@ -50,6 +50,7 @@ const localData=Object.values(import.meta.glob('../../.preview-data/sections.jso
 export const Route=createFileRoute('/dev-preview')({beforeLoad:()=>{if(!import.meta.env.DEV)throw notFound()},validateSearch:(s:Record<string,unknown>)=>({state:typeof s.state==='string'?s.state:'room'}),component:Preview})
 function Preview(){
  const {state}=Route.useSearch()
+ const libraryRevoked=useRef(false)
  const [data]=useState<Overview>(()=>state==='nda'?{...base,nda:{version:'NDA-2026-01',textFr:'Texte d’accord de confidentialité fictif pour la démonstration.\n\n'.repeat(8),textEn:'Demo NDA text.'}}:state==='noroom'?{...base,room:null,rooms:[],sections:[],documents:[]}:state==='empty'?{...base,sections:[],documents:[]}:base)
  const ok=async()=>({ok:true})
  if(state==='editor-workflow')return <EditorialFixture/>
@@ -64,6 +65,11 @@ function Preview(){
  if(state==='access')return <main style={{padding:24,background:'#fbf7f2',minHeight:'100vh'}}><AccessManager preview reload={async()=>{}} rooms={[{id:'r1',name:'Salle de démonstration',status:'draft'}]} roomId="r1" roomStatus="draft" canPublishRoom applicants={[{id:'p1',name:'Investisseur Démo',email:'demo@example.com',organization:'Fonds fictif',grants:[{id:'g1',capability:'room:read',resourceId:null,effect:'allow',startsAt:null,expiresAt:Date.now()+30*864e5,revokedAt:null},{id:'g2',capability:'document:download',resourceId:'d1',effect:'deny',startsAt:null,expiresAt:null,revokedAt:null},{id:'g3',capability:'section:read',resourceId:'s1',effect:'allow',startsAt:Date.now()+5*864e5,expiresAt:null,revokedAt:null}]},{id:'p2',name:'Autre Démo',email:'autre@example.com',organization:'',grants:[]}]} sections={[{id:'s1',title:'Rubrique fictive A'},{id:'s2',title:'Rubrique fictive B'}]} documents={[{id:'d1',title:'Document fictif'}]} groups={[{id:'gr1',name:'Business Angels (démo)',profileIds:['p1']}]} links={[{id:'l1',label:'Lien démo',targets:[{capability:'room:read'}],email:'demo@example.com',startsAt:Date.now(),expiresAt:Date.now()+7*864e5,grantUntil:null,maxUses:1,uses:0,active:true,revoked:false}]} busy={false} run={async()=>{}} createLink={async()=>({url:'https://dataroom.africandigitconsulting.com/invite#demo'})}/></main>
  if(state==='editor'||state==='editor-save-fail'||state==='editor-readonly')return <main style={{padding:24,background:'#fbf7f2',minHeight:'100vh'}}><PageEditor images={demoImages} roomId="r1" sections={[{id:'s2',slug:'klassci',category:'products',order:20,published:false,latest:{id:'v2',number:2,state:'review',titleFr:'KLASSCI',titleEn:'KLASSCI',bodyFr:'',bodyEn:'',blocksFr:JSON.stringify(demoBlocks),source:'Démo',own:false}},{id:'s1',slug:'adc-overview',category:'company',order:10,published:true,latest:{id:'v1',number:1,state:'published',titleFr:'African Digit Consulting',titleEn:'African Digit Consulting',bodyFr:'TEXTE\nDémo',bodyEn:'',source:'Démo',own:true}}]} documents={[{id:'d1',titleFr:'Document fictif',titleEn:'Demo document'}]} canEdit={state!=='editor-readonly'} canReview busy={false} run={async(_data,onSuccess)=>{if(state!=='editor-save-fail')onSuccess?.()}} uploadImage={async()=>'demoimg'+Math.random().toString(36).slice(2,16).padEnd(16,'x')}/></main>
  if(state.startsWith('mfa'))return <MfaGate status={{name:'Admin Démo',email:'admin@example.com',enrolled:state==='mfa-verify',verified:false,lockedUntil:null,recoveryLeft:10}} begin={async()=>({uri:'otpauth://totp/ADC%20Investor%20Room:admin@example.com?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=ADC%20Investor%20Room',secret:'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'})} confirm={async()=>({ok:true,recovery:['ABCD-EFGH','JKLM-NPQR','STUV-WXYZ','2345-6789','A2B3-C4D5','E6F7-G2H3','J4K5-L6M7','N2P3-Q4R5','S6T7-U2V3','W4X5-Y6Z7']})} verify={async()=>({ok:false})}/>
+ if(state==='library-pagination'){
+  const late={...base.documents[0],id:'late',titleFr:'PDF de fin de bibliothèque',titleEn:'Late library PDF'}
+  const sample:Overview={...base,documents:[base.documents[0]],documentPage:{cursor:'page2',done:false},sections:[{...base.sections[0],blocksFr:JSON.stringify([{id:'late0001',type:'document',documentId:'late',caption:'Référence indépendante'}])}]}
+  return <InvestorRoom initial={sample} refresh={async()=>{libraryRevoked.current=true;return {...sample,documentPage:{cursor:null,done:true}}}} loadDocuments={async(_room,cursor)=>libraryRevoked.current?{items:[],cursor:null,done:true}:cursor==='page2'?{items:[],cursor:'page3',done:false}:{items:[late],cursor:null,done:true}} resolveDocuments={async(_room,ids)=>!libraryRevoked.current&&ids.includes('late')?[late]:[]} acceptNda={ok} questionRead={async()=>null} questionSend={ok} engagement={ok} intelligence={async()=>({status:'unavailable',sources:[]})}/>
+ }
  return <InvestorRoom initial={data} refresh={async()=>data} acceptNda={ok} questionRead={async()=>null} questionSend={ok} engagement={ok} intelligence={async()=>({status:'empty'} as never)}/>
 }
 

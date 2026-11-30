@@ -24,10 +24,11 @@ const PdfReader=lazy(()=>import('../documents/PdfReader').then(m=>({default:m.Pd
 const FinanceView=lazy(()=>import('../finance/FinanceView').then(m=>({default:m.FinanceView})))
 type Section={id:string;versionId:string;slug?:string;blocksFr?:string|null;blocksEn?:string|null;titleFr:string;titleEn:string;bodyFr:string;bodyEn:string;category:string;order:number;publishedAt:number}
 type DocumentItem={id:string;titleFr:string;titleEn:string;category:string;version:number;sizeBytes:number;download:boolean}
-export type Overview={name:string;rooms:{id:string;name:string}[];room:{id:string;name:string}|null;nda:{version:string;textFr:string;textEn:string}|null;sections:Section[];images?:Record<string,{src:string;width:number;height:number}>;documents:DocumentItem[];metrics:MetricView[];qaEnabled:boolean;questions:Question[];analytics:{allowed:boolean}|null;aiEnabled:boolean;aiExternal:boolean}
+type DocumentPage={items:DocumentItem[];cursor:string|null;done:boolean}
+export type Overview={name:string;rooms:{id:string;name:string}[];room:{id:string;name:string}|null;nda:{version:string;textFr:string;textEn:string}|null;sections:Section[];images?:Record<string,{src:string;width:number;height:number}>;documents:DocumentItem[];documentPage?:Omit<DocumentPage,'items'>;metrics:MetricView[];qaEnabled:boolean;questions:Question[];analytics:{allowed:boolean}|null;aiEnabled:boolean;aiExternal:boolean}
 const dictionary={fr:{private:'ESPACE INVESTISSEUR',welcome:'Bienvenue',overview:'Vue d’ensemble',search:'Rechercher dans les sections accessibles',empty:'Aucun contenu publié ne vous est encore accessible.',noRoom:'ADC n’a pas encore attribué de salle à votre compte.',nda:'Accord de confidentialité',agree:'J’ai lu et j’accepte cette version de l’accord.',continue:'Accepter et continuer',refresh:'Actualiser',expired:'Votre accès a changé ou la connexion est indisponible. Reconnectez-vous.',logout:'Déconnexion',profile:'Mon profil',published:'Publié le',error:'Impossible de terminer cette action.',none:'Aucun résultat.',room:'Salle de données',choose:'Choisir une salle',language:'EN'},en:{private:'INVESTOR ROOM',welcome:'Welcome',overview:'Overview',search:'Search accessible sections',empty:'No published content is currently available to you.',noRoom:'ADC has not assigned a room to your account yet.',nda:'Confidentiality agreement',agree:'I have read and accept this version of the agreement.',continue:'Accept and continue',refresh:'Refresh',expired:'Your access has changed or the connection is unavailable. Please sign in again.',logout:'Sign out',profile:'My profile',published:'Published on',error:'Unable to complete this action.',none:'No results.',room:'Data room',choose:'Select a room',language:'FR'}} as const
 type Locale=keyof typeof dictionary
-export function InvestorRoom({initial,refresh,acceptNda,questionRead,questionSend,engagement,intelligence,adminPreview=false}:{adminPreview?:boolean;initial:Overview;refresh:(roomId?:string)=>Promise<Overview|null>;acceptNda:(roomId:string,version:string)=>Promise<{ok:boolean}>;questionRead:(roomId:string,id:string)=>Promise<Thread|null>;questionSend:(roomId:string,a:QuestionAction)=>Promise<{ok:boolean}>;intelligence:(a:{roomId:string;question:string;lang:Locale;externalConsent:boolean})=>Promise<Answer>;engagement:(a:{kind:'consent';roomId:string;allowed:boolean}|{kind:'section';roomId:string;sectionId:string})=>Promise<{ok:boolean}>}){
+export function InvestorRoom({initial,refresh,acceptNda,questionRead,questionSend,engagement,intelligence,loadDocuments,resolveDocuments,adminPreview=false}:{adminPreview?:boolean;initial:Overview;loadDocuments?:(roomId:string,cursor:string)=>Promise<DocumentPage>;resolveDocuments?:(roomId:string,documentIds:string[])=>Promise<DocumentItem[]>;refresh:(roomId?:string)=>Promise<Overview|null>;acceptNda:(roomId:string,version:string)=>Promise<{ok:boolean}>;questionRead:(roomId:string,id:string)=>Promise<Thread|null>;questionSend:(roomId:string,a:QuestionAction)=>Promise<{ok:boolean}>;intelligence:(a:{roomId:string;question:string;lang:Locale;externalConsent:boolean})=>Promise<Answer>;engagement:(a:{kind:'consent';roomId:string;allowed:boolean}|{kind:'section';roomId:string;sectionId:string})=>Promise<{ok:boolean}>}){
  const [lang,setLang]=useState<Locale>('fr'),[data,setData]=useState<Overview|null>(initial),[search,setSearch]=useState(''),[active,setActive]=useState<string|null>(null),[activeDocument,setActiveDocument]=useState<string|null>(null),[agreedVersion,setAgreedVersion]=useState<string|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(false),[menu,setMenu]=useState(false)
  const [hydrated,setHydrated]=useState(false)
  useEffect(()=>{setHydrated(true)},[])
@@ -58,7 +59,57 @@ export function InvestorRoom({initial,refresh,acceptNda,questionRead,questionSen
  const body=(s:Section)=>lang==='fr'?s.bodyFr:s.bodyEn
  const visible=(data?.sections??[]).filter(s=>!search||[title(s),body(s)].some(v=>v.toLocaleLowerCase(lang).includes(search.toLocaleLowerCase(lang))))
  const selected=visible.find(s=>s.id===active)
- const selectedDocument=data?.documents.find(d=>d.id===activeDocument)
+ // Supplemental pages are valid only for the current verified overview, never for a later refresh.
+ const [library,setLibrary]=useState<{base:Overview;page:DocumentPage}|null>(null)
+ const [pagePending,setPagePending]=useState<Overview|null>(null),[pageError,setPageError]=useState<Overview|null>(null)
+ const pageFlight=useRef<Overview|null>(null)
+ const currentPage=data&&library?.base===data?library.page:null
+ const documents=currentPage?.items??data?.documents??[]
+ const cursor=currentPage?currentPage.cursor:data?.documentPage?.cursor??null
+ const hasMore=!!loadDocuments&&!!cursor&&!(currentPage?.done??data?.documentPage?.done)
+ async function moreDocuments(){
+  if(!data||!roomId||data.nda||!cursor||!loadDocuments||pageFlight.current===data)return
+  const base=data,token=sequence.current
+  pageFlight.current=base;setPagePending(base);setPageError(null)
+  try{
+   const next=await loadDocuments(roomId,cursor)
+   if(sequence.current!==token)return
+   if(!next.done&&(!next.cursor||next.cursor===cursor))throw Error('Invalid continuation')
+   const merged=new Map(documents.map(d=>[d.id,d]))
+   for(const item of next.items)merged.set(item.id,item)
+   setLibrary({base,page:{...next,items:[...merged.values()]}})
+  }catch{if(sequence.current===token)setPageError(base)}
+  finally{if(pageFlight.current===base){pageFlight.current=null;setPagePending(null)}}
+ }
+ const [embedded,setEmbedded]=useState<{base:Overview;section:string;locale:Locale;items:DocumentItem[];failed:boolean}|null>(null)
+ const [resolveAttempt,retryResolve]=useState(0)
+ const resolveRef=useRef(resolveDocuments)
+ useEffect(()=>{resolveRef.current=resolveDocuments},[resolveDocuments])
+ const canResolve=!!resolveDocuments
+ useEffect(()=>{
+  if(!data||!roomId||data.nda||!selected||!canResolve||!resolveRef.current)return
+  const resolver=resolveRef.current,base=data,section=selected.id
+  const refs=[...new Set((safeBlocks(lang==='fr'?selected.blocksFr:selected.blocksEn??selected.blocksFr)??[]).flatMap(b=>b.type==='document'&&b.documentId?[b.documentId]:[]))]
+  let alive=true
+  // The overview identity and effect cleanup invalidate obsolete resolutions. A failed refresh alone must not strand a section in its loading state.
+  async function resolve(){
+   try{
+    const items:DocumentItem[]=[]
+    for(let i=0;i<refs.length;i+=100){
+     const batch=await resolver(roomId!,refs.slice(i,i+100))
+     if(!alive)return
+     items.push(...batch)
+    }
+    if(alive)setEmbedded({base,section,locale:lang,items,failed:false})
+   }catch{if(alive)setEmbedded({base,section,locale:lang,items:[],failed:true})}
+  }
+  void resolve()
+  return ()=>{alive=false}
+ },[data,roomId,selected,lang,canResolve,resolveAttempt])
+ const sectionResult=embedded?.base===data&&embedded.section===selected?.id&&embedded.locale===lang?embedded:null
+ const sectionDocuments=canResolve?sectionResult?.items??[]:documents
+ const checkingReferences=canResolve&&!sectionResult&&!!selected&&(safeBlocks(lang==='fr'?selected.blocksFr:selected.blocksEn??selected.blocksFr)??[]).some(b=>b.type==='document'&&!!b.documentId)
+ const selectedDocument=(selected?sectionDocuments:documents).find(d=>d.id===activeDocument)
  async function reload(){setBusy(true);setError(false);const token=++sequence.current;try{const next=await refresh(roomId);if(token===sequence.current){if(next)verifiedAt.current=Date.now();setData(next)}}catch{if(token===sequence.current)setError(true)}finally{setBusy(false)}}
  async function approve(){if(!data?.nda||!roomId||!agreed)return;setBusy(true);setError(false);sequence.current++;try{const r=await acceptNda(roomId,data.nda.version);if(!r.ok)throw new Error('Denied');const token=++sequence.current;const next=await refresh(roomId);if(token===sequence.current){if(next)verifiedAt.current=Date.now();setData(next)};setAgreedVersion(null)}catch{setError(true)}finally{setBusy(false)}}
  function openSection(id:string){setActive(id);if(roomId&&data?.analytics?.allowed)void engagement({kind:'section',roomId,sectionId:id}).catch(()=>{})}
@@ -95,20 +146,22 @@ export function InvestorRoom({initial,refresh,acceptNda,questionRead,questionSen
    :selected?<article key={selected.id} className="dr-article" {...brandStyle(selected.slug)}>
      <button className="dr-back" onClick={()=>go(null)}><ArrowLeft size={15}/>{t.overview}</button>
      <header className="dr-article-head">{brandFor(selected.slug)?<img className="dr-article-logo" src={brandFor(selected.slug)!.logo} alt="" width={84} height={84}/>:<span className="dr-article-icon">{(()=>{const I=categoryIcon(selected.category);return <I size={30}/>})()}</span>}<div><p className="journey-kicker">{categoryLabel(selected.category,lang)}</p><h1>{title(selected)}</h1><p className="dr-muted">{t.published} {date(selected.publishedAt)}</p></div></header>
-     {(()=>{const blocks=safeBlocks(lang==='fr'?selected.blocksFr:selected.blocksEn??selected.blocksFr);return blocks?<DeferredPanel lang={lang}><BlockView blocks={blocks} lang={lang} documents={data.documents} images={data.images??{}} openDocument={adminPreview?undefined:id=>setActiveDocument(id)}/></DeferredPanel>:<div className="dr-prose">{body(selected)}</div>})()}
+     {(()=>{const blocks=safeBlocks(lang==='fr'?selected.blocksFr:selected.blocksEn??selected.blocksFr);return blocks?<DeferredPanel lang={lang}><BlockView blocks={blocks} lang={lang} documents={sectionDocuments} images={data.images??{}} openDocument={adminPreview?undefined:id=>setActiveDocument(id)}/></DeferredPanel>:<div className="dr-prose">{body(selected)}</div>})()}
+     {checkingReferences&&<p className="dr-muted" role="status">{fr?'Vérification des documents…':'Checking documents…'}</p>}
+     {canResolve&&sectionResult?.failed&&<p className="dr-alert" role="alert">{fr?'Impossible de vérifier les PDF de cette rubrique.':'Unable to verify the PDFs in this section.'} <button className="dr-btn" onClick={()=>retryResolve(n=>n+1)}>{t.refresh}</button></p>}
      {selectedDocument&&data.room&&<DeferredPanel lang={lang}><PdfReader key={selectedDocument.id+'-'+selectedDocument.version} roomId={data.room.id} documentId={selectedDocument.id} title={fr?selectedDocument.titleFr:selectedDocument.titleEn} viewer={data.name} lang={lang} onClose={()=>setActiveDocument(null)}/></DeferredPanel>}
      {data.metrics.some(m=>m.sectionId===selected.id)&&<DeferredPanel lang={lang}><FinanceView metrics={data.metrics.filter(m=>m.sectionId===selected.id)} lang={lang}/></DeferredPanel>}
      <nav className="dr-pager">{index>0?<button onClick={()=>go(sections[index-1].id)}><ArrowLeft size={16}/><span><small>{fr?'Précédent':'Previous'}</small>{title(sections[index-1])}</span></button>:<span/>}{index<sections.length-1&&<button className="next" onClick={()=>go(sections[index+1].id)}><span><small>{fr?'Suivant':'Next'}</small>{title(sections[index+1])}</span><ArrowRight size={16}/></button>}</nav>
     </article>
    :<div className="dr-overview">
      <section className="dr-hero"><div className="dr-hero-glow" aria-hidden="true"/><p className="journey-kicker">{t.private}</p><h1>{t.welcome}, {data.name.split(' ')[0]}.</h1><p>{fr?'Explorez African Digit Consulting, ses produits et les éléments mis à votre disposition dans cette salle.':'Explore African Digit Consulting, its products and the materials made available to you in this room.'}</p>
-      <ul className="dr-stats"><li><strong>{sections.length}</strong>{fr?'rubriques':'sections'}</li><li><strong>{data.documents.length}</strong>{fr?'documents':'documents'}</li><li><ShieldCheck size={16}/>{fr?'Accès confidentiel':'Confidential access'}</li></ul></section>
+      <ul className="dr-stats"><li><strong>{sections.length}</strong>{fr?'rubriques':'sections'}</li><li><strong>{documents.length}{hasMore?'+':''}</strong>{hasMore?(fr?'documents chargés':'documents loaded'):'documents'}</li><li><ShieldCheck size={16}/>{fr?'Accès confidentiel':'Confidential access'}</li></ul></section>
      <SearchField label={t.search} clearLabel={fr?'Effacer la recherche':'Clear search'} value={search} onChange={v=>{setSearch(v);setActiveDocument(null);setActive(null)}}/>
      {visible.length?<section><h2 className="dr-h2">{search?(fr?'Résultats':'Results'):(fr?'Rubriques':'Sections')}</h2><div className="dr-grid">{visible.map((s,i)=>{const b=brandFor(s.slug),Icon=categoryIcon(s.category);return <button key={s.id} className={'dr-card'+(b?' is-product':'')} style={{...brandStyle(s.slug).style,animationDelay:Math.min(i,8)*70+'ms'}} data-product={brandStyle(s.slug)['data-product']} disabled={!hydrated} onClick={()=>go(s.id)}>
        <span className="dr-card-mark">{b?<img src={b.logo} alt="" width={b?56:24} height={56}/>:<Icon size={22} aria-hidden="true"/>}</span>
        <span className="dr-card-cat">{categoryLabel(s.category,lang)}</span><span className="dr-card-title">{title(s)}</span><span className="dr-card-text">{excerpt(s,lang)}</span><span className="dr-card-go">{fr?'Découvrir':'Explore'}<ArrowRight size={15}/></span></button>})}</div></section>
      :<section className="dr-empty small"><Inbox size={28} aria-hidden="true"/><p>{search?t.none:t.empty}</p></section>}
-     {!search&&data.documents.length>0&&<section><h2 className="dr-h2">{fr?'Documents autorisés':'Authorized documents'}</h2><ul className="dr-docs">{data.documents.map(doc=>{const href='/api/documents/file?roomId='+encodeURIComponent(data.room!.id)+'&documentId='+encodeURIComponent(doc.id);return <li key={doc.id}><span className="dr-doc-icon" aria-hidden="true"><FileText size={20}/><small>PDF</small></span><div><strong>{fr?doc.titleFr:doc.titleEn}</strong><span>{categoryLabel(doc.category,lang)} · v{doc.version} · {formatSize(doc.sizeBytes,lang)}</span></div><div className="dr-doc-actions">{adminPreview?<span>{fr?'Aperçu du titre':'Title preview'}</span>:<><button className="dr-btn" onClick={()=>setActiveDocument(doc.id)}><Eye size={16}/>{fr?'Consulter':'View'}</button>{doc.download&&<a className="dr-btn ghost" href={href+'&download=1'}><Download size={16}/>{fr?'Télécharger':'Download'}</a>}</>}</div></li>})}</ul></section>}
+     {!search&&(documents.length>0||hasMore)&&<section><h2 className="dr-h2">{fr?'Documents autorisés':'Authorized documents'}</h2><ul className="dr-docs">{documents.map(doc=>{const href='/api/documents/file?roomId='+encodeURIComponent(data.room!.id)+'&documentId='+encodeURIComponent(doc.id);return <li key={doc.id}><span className="dr-doc-icon" aria-hidden="true"><FileText size={20}/><small>PDF</small></span><div><strong>{fr?doc.titleFr:doc.titleEn}</strong><span>{categoryLabel(doc.category,lang)} · v{doc.version} · {formatSize(doc.sizeBytes,lang)}</span></div><div className="dr-doc-actions">{adminPreview?<span>{fr?'Aperçu du titre':'Title preview'}</span>:<><button className="dr-btn" onClick={()=>setActiveDocument(doc.id)}><Eye size={16}/>{fr?'Consulter':'View'}</button>{doc.download&&<a className="dr-btn ghost" href={href+'&download=1'}><Download size={16}/>{fr?'Télécharger':'Download'}</a>}</>}</div></li>})}</ul>{hasMore&&<button className="dr-btn" disabled={!hydrated||pagePending===data||busy} onClick={()=>void moreDocuments()}>{pagePending===data?(fr?'Chargement…':'Loading…'):fr?'Charger plus de documents':'Load more documents'}</button>}{pageError===data&&<p className="dr-alert" role="alert">{fr?'Chargement impossible. Réessayez.':'Unable to load. Try again.'}</p>}</section>}
      {selectedDocument&&data.room&&!search&&<DeferredPanel lang={lang}><PdfReader key={selectedDocument.id+'-'+selectedDocument.version} roomId={data.room.id} documentId={selectedDocument.id} title={fr?selectedDocument.titleFr:selectedDocument.titleEn} viewer={data.name} lang={lang} onClose={()=>setActiveDocument(null)}/></DeferredPanel>}
      {!search&&data.metrics.length>0&&<DeferredPanel lang={lang}><FinanceView metrics={data.metrics} lang={lang}/></DeferredPanel>}
      {data.aiEnabled&&data.room&&!search&&!selectedDocument&&<DeferredPanel lang={lang}><IntelligencePanel key={data.room.id+':'+lang+':'+JSON.stringify([data.sections.map(s=>[s.id,s.versionId]),data.metrics.map(m=>m.id)])} lang={lang} external={data.aiExternal} ask={(question,externalConsent)=>intelligence({roomId:data.room!.id,question,lang,externalConsent})} open={id=>go(id)}/></DeferredPanel>}

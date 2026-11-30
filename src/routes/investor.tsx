@@ -20,11 +20,25 @@ const getAdminPreview=createServerFn({method:'GET'}).validator(z.object({roomId:
  if(!bridge||process.env.ADC_STAGING_ADMIN_UI!=='true')return null
  try{if(!await bridge.getToken())return null;const result=await bridge.fetchAuthQuery(api.admin.publishedPreview,{roomId:data.roomId as Id<'rooms'>});return result?{...result,documents:process.env.ADC_DOCUMENTS_ENABLED==='true'?result.documents:[],metrics:[],qaEnabled:false,questions:[],analytics:null,aiEnabled:false,aiExternal:false}:null}catch{return null}
 })
+const documentPageArgs=z.object({roomId:z.string().min(1).max(128),cursor:z.string().min(1).max(8192)})
+const documentRefsArgs=z.object({roomId:z.string().min(1).max(128),documentIds:z.array(z.string().max(128)).max(100)})
+const documentPage=createServerFn({method:'GET'}).validator(documentPageArgs).handler(async({data})=>{
+ setResponseHeaders(new Headers(headers()))
+ const bridge=getAuthBridge()
+ if(!bridge||process.env.ADC_PORTAL_ENABLED!=='true'||process.env.ADC_DOCUMENTS_ENABLED!=='true'||!await bridge.getToken())throw Error('Documents unavailable')
+ return await bridge.fetchAuthQuery(api.documents.listPage,{roomId:data.roomId as Id<'rooms'>,cursor:data.cursor})
+})
+const documentRefs=createServerFn({method:'POST'}).validator(documentRefsArgs).handler(async({data})=>{
+ setResponseHeaders(new Headers(headers()))
+ const bridge=getAuthBridge()
+ if(!bridge||!process.env.ADC_APP_ORIGIN||getRequestHeader('origin')!==process.env.ADC_APP_ORIGIN||process.env.ADC_PORTAL_ENABLED!=='true'||process.env.ADC_DOCUMENTS_ENABLED!=='true'||!await bridge.getToken())throw Error('Documents unavailable')
+ return await bridge.fetchAuthQuery(api.documents.resolveItems,{roomId:data.roomId as Id<'rooms'>,documentIds:data.documentIds})
+})
 const getOverview=createServerFn({method:'GET'}).validator(roomSearch).handler(async({data})=>{
  setResponseHeaders(new Headers(headers()))
  const bridge=getAuthBridge()
  if(!bridge||process.env.ADC_PORTAL_ENABLED!=='true')return null
- try{if(!await bridge.getToken())return null;const overview=await bridge.fetchAuthQuery(api.portal.overview,{roomId:data.roomId as Id<'rooms'>|undefined});if(!overview)return null;const documents=overview.room&&!overview.nda&&process.env.ADC_DOCUMENTS_ENABLED==='true'?await bridge.fetchAuthQuery(api.documents.list,{roomId:overview.room.id}):[];const metrics=overview.room&&!overview.nda&&process.env.ADC_FINANCE_ENABLED==='true'?await bridge.fetchAuthQuery(api.finance.published,{roomId:overview.room.id}):[];const qaEnabled=!!overview.room&&!overview.nda&&process.env.ADC_QA_ENABLED==='true';const questions=qaEnabled&&overview.room?await bridge.fetchAuthQuery(api.qa.list,{roomId:overview.room.id}):[];const analytics=overview.room&&!overview.nda&&process.env.ADC_ANALYTICS_ENABLED==='true'?await bridge.fetchAuthQuery(api.analytics.settings,{roomId:overview.room.id}):null;return {...overview,documents,metrics,qaEnabled,questions,analytics,transportFlags:{documents:process.env.ADC_DOCUMENTS_ENABLED==='true',finance:process.env.ADC_FINANCE_ENABLED==='true',qa:process.env.ADC_QA_ENABLED==='true',analytics:process.env.ADC_ANALYTICS_ENABLED==='true',ai:process.env.ADC_AI_ENABLED==='true'},aiEnabled:!!overview.room&&!overview.nda&&process.env.ADC_AI_ENABLED==='true',aiExternal:process.env.ADC_AI_GATEWAY_APPROVED==='true'&&process.env.VERCEL_ENV!=='production'}}catch{throw Error('Temporary portal refresh failure')}
+ try{if(!await bridge.getToken())return null;const overview=await bridge.fetchAuthQuery(api.portal.overview,{roomId:data.roomId as Id<'rooms'>|undefined});if(!overview)return null;const documentPage=overview.room&&!overview.nda&&process.env.ADC_DOCUMENTS_ENABLED==='true'?await bridge.fetchAuthQuery(api.documents.listPage,{roomId:overview.room.id,cursor:null}):{items:[],cursor:null,done:true};const metrics=overview.room&&!overview.nda&&process.env.ADC_FINANCE_ENABLED==='true'?await bridge.fetchAuthQuery(api.finance.published,{roomId:overview.room.id}):[];const qaEnabled=!!overview.room&&!overview.nda&&process.env.ADC_QA_ENABLED==='true';const questions=qaEnabled&&overview.room?await bridge.fetchAuthQuery(api.qa.list,{roomId:overview.room.id}):[];const analytics=overview.room&&!overview.nda&&process.env.ADC_ANALYTICS_ENABLED==='true'?await bridge.fetchAuthQuery(api.analytics.settings,{roomId:overview.room.id}):null;return {...overview,documents:documentPage.items,documentPage:{cursor:documentPage.cursor,done:documentPage.done},metrics,qaEnabled,questions,analytics,transportFlags:{documents:process.env.ADC_DOCUMENTS_ENABLED==='true',finance:process.env.ADC_FINANCE_ENABLED==='true',qa:process.env.ADC_QA_ENABLED==='true',analytics:process.env.ADC_ANALYTICS_ENABLED==='true',ai:process.env.ADC_AI_ENABLED==='true'},aiEnabled:!!overview.room&&!overview.nda&&process.env.ADC_AI_ENABLED==='true',aiExternal:process.env.ADC_AI_GATEWAY_APPROVED==='true'&&process.env.VERCEL_ENV!=='production'}}catch{throw Error('Temporary portal refresh failure')}
 })
 const accept=createServerFn({method:'POST'}).validator(z.object({roomId:z.string().max(128),version:z.string().max(100),accepted:z.literal(true)})).handler(async({data})=>{
  setResponseHeaders(new Headers(headers()))
@@ -80,7 +94,7 @@ function Page(){
  const {overview,adminPreview,previewRequested}=Route.useRouteContext()
  if(previewRequested){if(!adminPreview)return <main className="dr-empty"><h1>Aperçu indisponible</h1><p>Vérifiez votre session administrative et vos droits de rédaction ou de relecture.</p><a className="dr-btn" href="/admin">Retour à l’administration</a></main>;return <InvestorRoom key={'admin-preview-'+adminPreview.room.id} adminPreview initial={adminPreview} refresh={id=>id?getAdminPreview({data:{roomId:id}}):Promise.resolve(null)} acceptNda={async()=>({ok:false})} questionRead={async()=>null} questionSend={async()=>({ok:false})} engagement={async()=>({ok:false})} intelligence={async()=>({status:'unavailable',sources:[]})}/>}
  if(!overview)return null
- return <InvestorTransport flags={overview.transportFlags} key={overview.room?.id??'none'} initial={overview} refresh={roomId=>getOverview({data:{roomId}})} acceptNda={(roomId,version)=>accept({data:{roomId,version,accepted:true}})} questionRead={(roomId,questionId)=>questionRead({data:{roomId,questionId}})} engagement={(data)=>engagement({data})} intelligence={data=>askIntelligence({data})} questionSend={(roomId,a)=>a.kind==='close'?Promise.resolve({ok:false}):questionSend({data:{...a,roomId}})}/>
+ return <InvestorTransport flags={overview.transportFlags} key={overview.room?.id??'none'} initial={overview} loadDocuments={overview.transportFlags.documents?(roomId,cursor)=>documentPage({data:{roomId,cursor}}):undefined} resolveDocuments={overview.transportFlags.documents?(roomId,documentIds)=>documentRefs({data:{roomId,documentIds}}):undefined} refresh={roomId=>getOverview({data:{roomId}})} acceptNda={(roomId,version)=>accept({data:{roomId,version,accepted:true}})} questionRead={(roomId,questionId)=>questionRead({data:{roomId,questionId}})} engagement={(data)=>engagement({data})} intelligence={data=>askIntelligence({data})} questionSend={(roomId,a)=>a.kind==='close'?Promise.resolve({ok:false}):questionSend({data:{...a,roomId}})}/>
 }
 
 type InvestorFlags={documents:boolean;finance:boolean;qa:boolean;analytics:boolean;ai:boolean}
@@ -96,13 +110,13 @@ function SocketInvestor({flags,...props}:InvestorProps){
   const overview=await client.query(api.portal.overview,{roomId:id as Id<'rooms'>|undefined,nonce:Date.now()})
   if(!overview)return null
   const roomId=overview.room?.id,allowed=!!roomId&&!overview.nda
-  const [documents,metrics,questions,analytics]=await Promise.all([
-   roomId&&allowed&&flags.documents?client.query(api.documents.list,{roomId}):[],
+  const [documentPage,metrics,questions,analytics]=await Promise.all([
+   roomId&&allowed&&flags.documents?client.query(api.documents.listPage,{roomId,cursor:null}):{items:[],cursor:null,done:true},
    roomId&&allowed&&flags.finance?client.query(api.finance.published,{roomId}):[],
    roomId&&allowed&&flags.qa?client.query(api.qa.list,{roomId}):[],
    roomId&&allowed&&flags.analytics?client.query(api.analytics.settings,{roomId}):null
   ])
-  return {...overview,documents,metrics,questions,analytics,qaEnabled:allowed&&flags.qa,aiEnabled:allowed&&flags.ai,aiExternal:props.initial.aiExternal}
+  return {...overview,documents:documentPage.items,documentPage:{cursor:documentPage.cursor,done:documentPage.done},metrics,questions,analytics,qaEnabled:allowed&&flags.qa,aiEnabled:allowed&&flags.ai,aiExternal:props.initial.aiExternal}
  }
- return <InvestorRoom {...props} refresh={refresh}/>
+ return <InvestorRoom {...props} refresh={refresh} loadDocuments={flags.documents?async(roomId,cursor)=>{if(!ready)throw Error('Connection unavailable');return await client.query(api.documents.listPage,{roomId:roomId as Id<'rooms'>,cursor})}:undefined} resolveDocuments={flags.documents?async(roomId,documentIds)=>{if(!ready)throw Error('Connection unavailable');return await client.query(api.documents.resolveItems,{roomId:roomId as Id<'rooms'>,documentIds})}:undefined}/>
 }
