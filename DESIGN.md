@@ -21,3 +21,5 @@ New page selection must only resolve to a saved section after an explicitly conf
 Version history: on-demand inline panel, bounded list and selected text comparison against latest saved version, FR/EN switch, no full-room preload, no direct rollback publication. Restoring creates a fresh draft with provenance; dirty/frozen states block restore.
 
 Autosave: compact optional checkbox and live status near the existing Save command. Keep manual Save; server confirmation and refreshed revision must be distinguished from unsaved local input. Avoid repeating success toasts for automatic writes. Do not store confidential content in browser persistence.
+
+Editorial conflict comparison: use the version comparison layout, explicit accessible field radio choices, current server version visible, whole-language block selection, manual save only. No automatic overwrite.

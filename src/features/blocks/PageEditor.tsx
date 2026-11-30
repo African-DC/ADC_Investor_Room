@@ -3,6 +3,7 @@ import { confirm } from '@ui-sdk/react/alert-dialog'
 const ask=(title:string)=>confirm({title,description:'Cette action est journalisée.',cancelLabel:'Annuler',confirmLabel:'Confirmer'})
 import { Eye,PenLine,Save,Send,CheckCircle2,Archive,Plus,FileText,Undo2,Redo2,ImagePlus,Lock,Search,ChevronDown,PanelLeft } from 'lucide-react'
 import { BlockEditor,emptyBlock } from './BlockEditor'
+import {ConflictComparison,type ConflictSnapshot} from './ConflictComparison'
 import {VersionHistory,type HistoryLoader} from './VersionHistory'
 import { BlockView } from './BlockView'
 import type { ImageMap } from './BlockView'
@@ -110,6 +111,11 @@ export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,ca
  const [recovered,setRecovered]=useState<{key:string;record:Awaited<ReturnType<RecoveryTransport['read']>>;error:boolean}|null>(null)
  const recoveryStamp=useRef<{key:string;value:number|null}>({key:'',value:null}),recoveryFlight=useRef(false)
  const candidate=recovered?.key===recoveryKey?recovered?.record:null
+ const staleCandidate=!!candidate&&candidate.baseVersionId!==section?.latest?.id
+ const [compareOpen,setCompareOpen]=useState(false),[manualResolution,setManualResolution]=useState(false)
+ useEffect(()=>{setManualResolution(false)},[current])
+ const comparison=remoteChanged||staleCandidate
+ useEffect(()=>{setCompareOpen(false)},[current,section?.latest?.id])
  const recoveryReady=!recovery||!recoveryKey||recovered?.key===recoveryKey
  useEffect(()=>{
   const transport=recoveryRef.current,id=section?.id,key=recoveryKey
@@ -129,27 +135,39 @@ export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,ca
  },[recoveryKey,section?.id,section?.latest?.id,recoveryReady,candidate,dirty,blocked,remoteChanged,recovered?.error,docTarget,autoSave,recoveryPayload])
  async function resolveRecovery(restore:boolean){
   const transport=recoveryRef.current,key=recoveryKey,id=section?.id,record=candidate
-  if(!transport||!key||!id||!record||blocked||(restore&&dirty))return
+  if(!transport||!key||!id||!record||blocked||(restore&&(dirty||staleCandidate)))return
   if(!restore){if(!await ask('Supprimer cette copie privée de récupération ?'))return;try{if(!await transport.discard(id,record.updatedAt))throw Error('Conflict');recoveryStamp.current={key,value:null};setRecovered({key,record:null,error:false})}catch{setCheckpoint({key,status:'error'})}return}
   try{const payload=JSON.parse(record.payload) as {titleFr:string;titleEn:string;source:string;blocksFr:string;blocksEn:string};const a=parseBlocks(payload.blocksFr),b=parseBlocks(payload.blocksEn);if(!a||!b)throw Error('Invalid recovery');setMeta(m=>({...m,titleFr:payload.titleFr,titleEn:payload.titleEn,source:payload.source}));changeContent({fr:a,en:b});setDirty(true);setRecovered({key,record:null,error:false})}catch{setCheckpoint({key,status:'error'})}
  }
+ const remoteSnapshot=section?.latest?{titleFr:section.latest.titleFr,titleEn:section.latest.titleEn,source:section.latest.source,fr:load(section.latest.blocksFr,section.latest.bodyFr),en:load(section.latest.blocksEn,section.latest.bodyEn)}:null
+ function localSnapshot():ConflictSnapshot|null{
+  if(remoteChanged)return {titleFr:meta.titleFr,titleEn:meta.titleEn,source:meta.source,fr,en}
+  if(!candidate)return null
+  try{const p=JSON.parse(candidate.payload),a=parseBlocks(p.blocksFr),b=parseBlocks(p.blocksEn);return a&&b?{titleFr:p.titleFr,titleEn:p.titleEn,source:p.source,fr:a,en:b}:null}catch{return null}
+ }
+ function adoptComparison(next:ConflictSnapshot,version:string){
+  if(!editable||blocked||!section||section.latest?.id!==version)return
+  // This is a fresh local draft based on the CURRENT revision, never a forced server write.
+  loaded.current={current,version};setMeta(m=>({...m,titleFr:next.titleFr,titleEn:next.titleEn,source:next.source}));resetContent({fr:next.fr,en:next.en});setDirty(true);setManualResolution(true);setSaveError(false);setCompareOpen(false);setRecovered({key:recoveryKey!,record:null,error:false})
+ }
  const saveFlight=useRef(false)
  async function save(automatic=false){
-  if(!editable||!valid||blocked||!dirty||saveFlight.current)return
+  if(!editable||!valid||blocked||!dirty||candidate||saveFlight.current)return
   saveFlight.current=true
   setSaving(true);setSaveError(false);let confirmed=false
+  const checkpointReceipt=recoveryStamp.current.key===recoveryKey?recoveryStamp.current.value:null
   const enBlocks=en.length?en:fr,textFr=bodyFor(fr,'fr'),textEn=bodyFor(enBlocks,'en')
-  try{await run({kind:'draft',roomId,slug:meta.slug,category:meta.category as never,order:meta.order,titleFr:meta.titleFr.trim(),titleEn:meta.titleEn.trim()||meta.titleFr.trim(),bodyFr:textFr,bodyEn:textEn,blocksFr:JSON.stringify(fr),blocksEn:JSON.stringify(enBlocks),source:meta.source.trim(),expectedVersionId:loaded.current.version??null},receipt=>{confirmed=true;if(current==='new')pendingNewSlug.current=meta.slug;else if(receipt?.draftVersionId)setAwaitingVersion(receipt.draftVersionId);setSavedAt(Date.now());setDirty(false)},{silent:automatic})}catch{/* no confirmed write */}finally{saveFlight.current=false;setSaving(false);if(!confirmed)setSaveError(true)}
+  try{await run({kind:'draft',roomId,slug:meta.slug,category:meta.category as never,order:meta.order,titleFr:meta.titleFr.trim(),titleEn:meta.titleEn.trim()||meta.titleFr.trim(),bodyFr:textFr,bodyEn:textEn,blocksFr:JSON.stringify(fr),blocksEn:JSON.stringify(enBlocks),source:meta.source.trim(),expectedVersionId:loaded.current.version??null},receipt=>{confirmed=true;setManualResolution(false);if(current==='new')pendingNewSlug.current=meta.slug;else if(receipt?.draftVersionId)setAwaitingVersion(receipt.draftVersionId);setSavedAt(Date.now());setDirty(false)},{silent:automatic});if(confirmed&&section&&checkpointReceipt!==null){try{await recoveryRef.current?.discard(section.id,checkpointReceipt)}catch{/* keep recoverable copy on failure */}}}catch{/* no confirmed write */}finally{saveFlight.current=false;setSaving(false);if(!confirmed)setSaveError(true)}
  }
  const saveRef=useRef(save)
  useEffect(()=>{saveRef.current=save})
  useEffect(()=>{
-  if(!autoSave||!editable||!dirty||!valid||blocked||!recoveryReady||candidate||current==='new'||!section||saveError||docTarget||historyOpen||queue)return
+  if(!autoSave||!editable||!dirty||!valid||blocked||!recoveryReady||candidate||current==='new'||!section||saveError||manualResolution||docTarget||historyOpen||queue)return
   let timer:ReturnType<typeof setTimeout>|undefined
   const schedule=()=>{clearTimeout(timer);if(document.visibilityState==='visible'&&navigator.onLine)timer=setTimeout(()=>{if(document.visibilityState==='visible'&&navigator.onLine)void saveRef.current(true)},10000)}
   schedule();document.addEventListener('visibilitychange',schedule);window.addEventListener('online',schedule);window.addEventListener('offline',schedule)
   return()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',schedule);window.removeEventListener('online',schedule);window.removeEventListener('offline',schedule)}
- },[autoSave,editable,dirty,valid,blocked,recoveryReady,candidate,current,section?.id,saveError,docTarget,historyOpen,queue,meta,fr,en])
+ },[autoSave,editable,dirty,valid,blocked,recoveryReady,candidate,current,section?.id,saveError,manualResolution,docTarget,historyOpen,queue,meta,fr,en])
  const l=section?.latest,b=brandFor(meta.slug)
  const assigned=l?.assignedReviewerMembershipId??null,assignedMember=reviewers.find(r=>r.id===assigned),myReviewer=reviewers.find(r=>r.self),chosen=selection&&selection.version===l?.id?selection.id:(assignedMember?assignedMember.id:'')
  const tasks=visible.filter(s=>s.latest&&['review','changes','approved','draft'].includes(s.latest.state)&&(!mine||(s.latest.state==='review'&&!s.latest.own&&!!myReviewer&&s.latest.assignedReviewerMembershipId===myReviewer.id)||(s.latest.state==='changes'&&s.latest.own)))
@@ -187,11 +205,12 @@ export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,ca
    {noteOpen&&l?.state==='review'&&!l.own&&canReview&&<div className="pw-review-note"><label>Corrections à effectuer<textarea value={note} maxLength={2000} onChange={e=>setNote(e.target.value)}/></label><button type="button" className="dr-btn" disabled={blocked||!note.trim()} onClick={()=>void run({kind:'transition',roomId,versionId:l.id,action:'changes',note:note.trim()},()=>{setNoteOpen(false);setNote('')})}>Renvoyer à l’auteur</button></div>}
    {frozen&&<p className="pe-notice">Version verrouillée {l?.state==='approved'?'après approbation':'pendant la relecture'}. {section?.published?'La version en ligne reste inchangée.':'Cette version n’est pas visible aux investisseurs.'}</p>}
    {historyOpen&&loadHistory&&section&&l&&!dirty&&<VersionHistory key={section.id+'-'+l.id} sectionId={section.id} latest={l} load={loadHistory} canRestore={editable&&!blocked&&!remoteChanged} restore={async versionId=>{if(await ask('Restaurer cette version dans un nouveau brouillon ?'))await run({kind:'restoreVersion',roomId,sectionId:section.id,versionId,expectedVersionId:l.id},()=>setHistoryOpen(false))}}/>}
-   {remoteChanged&&<div className="pe-notice pe-error" role="alert">Une nouvelle version existe sur le serveur. Votre saisie est conservée. <button className="be-add" type="button" onClick={async()=>{if(await ask('Abandonner votre saisie et charger la nouvelle version ?')){loaded.current={current:null,version:undefined};setDirty(false)}}}>Charger la dernière version</button></div>}
+   {remoteChanged&&<div className="pe-notice pe-error" role="alert">Une nouvelle version existe sur le serveur. Votre saisie est conservée. {editable&&<button type="button" className="be-add" onClick={()=>setCompareOpen(v=>!v)} aria-expanded={compareOpen}>Comparer les modifications</button>} <button className="be-add" type="button" onClick={async()=>{if(await ask('Abandonner votre saisie et charger la nouvelle version ?')){loaded.current={current:null,version:undefined};setDirty(false)}}}>Charger la dernière version</button></div>}
    {!canEdit&&<div className="pe-notice" role="status"><Lock size={18}/><span><b>Accès en lecture / relecture.</b> Pour modifier le texte ou ajouter des photos, demandez le droit « Rédiger les pages » à un administrateur habilité.</span></div>}
 
-   {editable&&<p className="pe-save-status" role="status" aria-live="polite">{saving?'Enregistrement en cours…':awaitingVersion?'Enregistré sur le serveur · actualisation de la version requise.':remoteChanged?'Conflit de version · sauvegarde automatique suspendue.':saveError?'Sauvegarde automatique suspendue après un échec.':dirty?(autoSave&&current!=='new'&&valid&&!docTarget?'Sauvegarde automatique après 10 secondes sans modification.':'Modifications non enregistrées.'):savedAt?'Brouillon enregistré sur le serveur.':autoSave&&current!=='new'?'Sauvegarde automatique activée.':''}</p>}
-   {candidate&&editable&&<div className="pe-notice" role="status"><span>Une copie privée de récupération est disponible pour cette page.</span><button type="button" className="be-add" disabled={blocked||dirty} onClick={()=>void resolveRecovery(true)}>Restaurer ma saisie</button><button type="button" className="be-add" disabled={blocked} onClick={()=>void resolveRecovery(false)}>Supprimer la copie</button></div>}
+   {editable&&<p className="pe-save-status" role="status" aria-live="polite">{saving?'Enregistrement en cours…':awaitingVersion?'Enregistré sur le serveur · actualisation de la version requise.':remoteChanged?'Conflit de version · sauvegarde automatique suspendue.':saveError?'Sauvegarde automatique suspendue après un échec.':manualResolution?'Comparaison appliquée à un brouillon local. Enregistrement manuel requis.':dirty?(autoSave&&current!=='new'&&valid&&!docTarget?'Sauvegarde automatique après 10 secondes sans modification.':'Modifications non enregistrées.'):savedAt?'Brouillon enregistré sur le serveur.':autoSave&&current!=='new'?'Sauvegarde automatique activée.':''}</p>}
+   {candidate&&editable&&<div className="pe-notice" role="status"><span>{staleCandidate?'Une copie privée existe, mais la page a changé depuis sa création.':'Une copie privée de récupération est disponible pour cette page.'}</span>{staleCandidate?<button type="button" className="be-add" disabled={blocked||dirty} aria-expanded={compareOpen} onClick={()=>setCompareOpen(v=>!v)}>Comparer la copie privée</button>:<button type="button" className="be-add" disabled={blocked||dirty} onClick={()=>void resolveRecovery(true)}>Restaurer ma saisie</button>}<button type="button" className="be-add" disabled={blocked} onClick={()=>void resolveRecovery(false)}>Supprimer la copie</button></div>}
+   {compareOpen&&comparison&&editable&&remoteSnapshot&&section?.latest&&localSnapshot()&&<ConflictComparison key={section.latest.id+':'+(remoteChanged?'local':candidate?.updatedAt)} version={section.latest.id} number={section.latest.number} local={localSnapshot()!} remote={remoteSnapshot} disabled={blocked} apply={adoptComparison}/>}
    {dirty&&checkpoint?.key===recoveryKey&&<p className="pe-save-status" role="status">{checkpoint.status==='saved'?(checkpoint.payload===recoveryPayload?'Une copie privée de récupération a été confirmée.':'Les dernières modifications ne sont pas encore dans la copie privée.'):'Copie de récupération non confirmée.'}</p>}
    {saveError&&<p role="alert" className="pe-notice pe-error">Enregistrement non confirmé. Vos modifications sont conservées ici. Vérifiez votre connexion et vos droits avant de réessayer.</p>}
    {canEdit&&dirty&&!valid&&<p role="status" className="pe-notice">À renseigner avant l’enregistrement : {missing.join(', ')}.</p>}

@@ -251,13 +251,13 @@ async function recoveryScope(ctx:QueryCtx|MutationCtx,roomId:Id<'rooms'>,section
  return {user,latest,row}
 }
 export const recoveryRead=query({args:{roomId:v.id('rooms'),sectionId:v.id('sections')},handler:async(ctx,a)=>{
- const {latest,row}=await recoveryScope(ctx,a.roomId,a.sectionId)
- return row&&row.expiresAt>Date.now()&&row.baseVersionId===latest._id?{payload:row.payload,updatedAt:row.updatedAt,baseVersionId:row.baseVersionId}:null
+ const {row}=await recoveryScope(ctx,a.roomId,a.sectionId)
+ return row&&row.expiresAt>Date.now()?{payload:row.payload,updatedAt:row.updatedAt,baseVersionId:row.baseVersionId}:null
 }})
 export const recoveryWrite=mutation({args:{roomId:v.id('rooms'),sectionId:v.id('sections'),baseVersionId:v.id('sectionVersions'),payload:v.string(),expectedUpdatedAt:v.union(v.number(),v.null())},handler:async(ctx,a)=>{
  const {user,latest,row}=await recoveryScope(ctx,a.roomId,a.sectionId)
  if(latest._id!==a.baseVersionId||a.payload.length>510000)throw Error('Version conflict')
- const now=Date.now(),active=row&&row.expiresAt>now&&row.baseVersionId===latest._id?row:null
+ const now=Date.now(),active=row&&row.expiresAt>now?row:null
  if((active?.updatedAt??null)!==a.expectedUpdatedAt)throw Error('Recovery conflict')
  const input=recoveryPayload.parse(JSON.parse(a.payload))
  const fr=parseBlocks(input.blocksFr),en=parseBlocks(input.blocksEn)
