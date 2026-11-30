@@ -95,13 +95,38 @@ export const authorizeUpload=mutation({args:{roomId:v.id('rooms'),secret:v.strin
  if(!uploadEnabled(a.secret))return null
  try{await admin(ctx,a.roomId,'content:edit');return await ctx.db.get(a.roomId)?await ctx.storage.generateUploadUrl():null}catch{return null}
 }})
-export const completeUpload=mutation({args:{roomId:v.id('rooms'),titleFr:v.string(),titleEn:v.string(),category:v.string(),storageId:v.id('_storage'),sha256:v.string(),sizeBytes:v.number(),secret:v.string()},handler:async(ctx,a):Promise<Id<'documents'>>=>{
- if(!uploadEnabled(a.secret)||!validUpload(a))throw Error('Unavailable')
+const uploadFields={roomId:v.id('rooms'),titleFr:v.string(),titleEn:v.string(),category:v.string(),sha256:v.string(),sizeBytes:v.number(),secret:v.string(),uploadKey:v.optional(v.string())}
+type UploadMeta={roomId:Id<'rooms'>;titleFr:string;titleEn:string;category:string;sha256:string;sizeBytes:number;secret:string;uploadKey?:string}
+function validateUploadAttempt(a:UploadMeta){
+ if(!uploadEnabled(a.secret)||!validUpload(a)||!/^[a-f0-9]{64}$/.test(a.sha256)||a.uploadKey!==undefined&&!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(a.uploadKey))throw Error('Unavailable')
+}
+function uploadMetadata(a:UploadMeta){return JSON.stringify([a.titleFr.trim(),a.titleEn.trim(),a.category])}
+async function existingUpload(ctx:MutationCtx,a:UploadMeta,authorId:string):Promise<Id<'documents'>|null>{
+ if(!a.uploadKey)return null
+ const key=a.uploadKey
+ const prior=await ctx.db.query('documentVersions').withIndex('by_room_author_upload_key',q=>q.eq('roomId',a.roomId).eq('authorId',authorId).eq('uploadKey',key)).unique()
+ if(!prior)return null
+ const d=await ctx.db.get(prior.documentId)
+ if(!d||d.roomId!==a.roomId||d.currentVersionId!==prior._id||d.status!=='draft'||prior.state!=='draft'||prior.sha256!==a.sha256||prior.sizeBytes!==a.sizeBytes||prior.uploadMetadata!==uploadMetadata(a))throw Error('Upload attempt conflict')
+ const meta=await ctx.db.system.get(prior.storageId)
+ if(!meta||meta.size!==prior.sizeBytes||!storageShaMatches(meta.sha256,prior.sha256)||meta.contentType!=='application/pdf')throw Error('Invalid storage object')
+ return d._id
+}
+// Recheck the same current admin authorization even for a previously committed attempt.
+export const findUpload=mutation({args:uploadFields,returns:v.union(v.id('documents'),v.null()),handler:async(ctx,a)=>{
+ validateUploadAttempt(a)
  const {user}=await admin(ctx,a.roomId,'content:edit')
+ return await existingUpload(ctx,a,user._id)
+}})
+export const completeUpload=mutation({args:{...uploadFields,storageId:v.id('_storage')},returns:v.id('documents'),handler:async(ctx,a):Promise<Id<'documents'>>=>{
+ validateUploadAttempt(a)
+ const {user}=await admin(ctx,a.roomId,'content:edit')
+ const prior=await existingUpload(ctx,a,user._id)
+ if(prior)return prior
  const metadata=await ctx.db.system.get(a.storageId)
  if(!metadata||metadata.size!==a.sizeBytes||!storageShaMatches(metadata.sha256,a.sha256)||metadata.contentType!=='application/pdf'||await ctx.db.query('documentVersions').withIndex('by_storage',q=>q.eq('storageId',a.storageId)).first())throw Error('Invalid storage object')
  const id=await ctx.db.insert('documents',{roomId:a.roomId,titleFr:validateText(a.titleFr,180),titleEn:validateText(a.titleEn,180),category:a.category,status:'draft'})
- const versionId=await ctx.db.insert('documentVersions',{roomId:a.roomId,documentId:id,version:1,storageId:a.storageId,sha256:a.sha256,sizeBytes:a.sizeBytes,mime:'application/pdf',scanStatus:'pending',state:'draft',createdAt:Date.now(),authorId:user._id})
+ const versionId=await ctx.db.insert('documentVersions',{roomId:a.roomId,documentId:id,version:1,storageId:a.storageId,sha256:a.sha256,sizeBytes:a.sizeBytes,mime:'application/pdf',scanStatus:'pending',state:'draft',createdAt:Date.now(),authorId:user._id,...(a.uploadKey?{uploadKey:a.uploadKey,uploadMetadata:uploadMetadata(a)}:{})})
  await ctx.db.patch(id,{currentVersionId:versionId})
  await ctx.db.insert('auditLogs',{actorId:user._id,event:'document.uploaded',resourceId:id,at:Date.now()})
  return id

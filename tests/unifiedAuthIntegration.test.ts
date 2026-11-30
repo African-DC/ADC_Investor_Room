@@ -160,3 +160,37 @@ it('authorized admin updates an existing member without re-invitation, preserves
  expect((await t.run(ctx=>ctx.db.get(revoked)))?.state).toBe('approved')
  await expect(other.query(api.admin.editorialNotices,{roomId})).rejects.toThrow()
 })
+
+it('upload retries are scoped to the authorized room and actor and commit only one document per key',async()=>{
+ const {t,post,mails}=setup(),email='upload-admin@example.com'
+ vi.stubEnv('ADC_CONVEX_UPLOAD_ENABLED','true')
+ const secret='fixture-upload-secret-at-least-thirty-two-characters'
+ vi.stubEnv('ADC_DOCUMENT_UPLOAD_SECRET',secret)
+ const roomId=await t.mutation(internal.stagingCms.createRoom,{name:'Fixture',organizationId:'fixture',operatorId:'ops'})
+ const otherRoom=await t.mutation(internal.stagingCms.createRoom,{name:'Other fixture',organizationId:'fixture',operatorId:'ops'})
+ await t.mutation(internal.team.inviteInternal,{roomId,email,capabilities:['content:edit'],operatorId:'ops'})
+ expect((await post('email-otp/send-verification-otp',{email,type:'sign-in'})).status).toBe(200)
+ const signed=await post('sign-in/email-otp',{email,otp:credentials(mails[0]).otp}),cookie=signed.headers.get('set-cookie')!.match(/(?:__Secure-)?better-auth\.session_token=[^;]+/)?.[0]
+ const sess=await (await t.fetch('/api/auth/get-session',{headers:{cookie:cookie!,origin:site}})).json() as {user:{id:string};session:{id:string}}
+ const actor=t.withIdentity({subject:sess.user.id,sessionId:sess.session.id});await actor.mutation(api.team.claim,{})
+ const enrollment=await actor.action(api.mfa.beginEnroll,{});expect((await actor.action(api.mfa.confirmEnroll,{code:await totpAt(enrollment!.secret,Date.now())})).ok).toBe(true)
+ const bytes=new TextEncoder().encode('%PDF-1.4\nSynthetic receipt\n%%EOF')
+ const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('')
+ const store=()=>t.run(ctx=>ctx.storage.store(new Blob([bytes],{type:'application/pdf'})))
+ const meta={roomId,titleFr:'Rapport',titleEn:'Report',category:'finance',sha256,sizeBytes:bytes.length,secret,uploadKey:'12345678-1234-4123-8123-123456789abc'}
+ expect(await actor.mutation(api.documents.findUpload,meta)).toBeNull()
+ const storageId=await store(),secondStorage=await store()
+ const [first,second]=await Promise.all([actor.mutation(api.documents.completeUpload,{...meta,storageId}),actor.mutation(api.documents.completeUpload,{...meta,storageId:secondStorage})])
+ expect(first).toBe(second)
+ expect(await actor.mutation(api.documents.findUpload,meta)).toBe(first)
+ await expect(actor.mutation(api.documents.findUpload,{...meta,titleEn:'Changed'})).rejects.toThrow('Upload attempt conflict')
+ await expect(actor.mutation(api.documents.findUpload,{...meta,sha256:'0'.repeat(64)})).rejects.toThrow('Upload attempt conflict')
+ await expect(actor.mutation(api.documents.findUpload,{...meta,roomId:otherRoom})).rejects.toThrow()
+ await expect(t.mutation(api.documents.findUpload,meta)).rejects.toThrow()
+ const intentional=await actor.mutation(api.documents.completeUpload,{...meta,uploadKey:'12345678-1234-4123-8123-123456789abd',storageId:await store()})
+ expect(intentional).not.toBe(first)
+ expect(await t.run(async ctx=>(await ctx.db.query('documents').withIndex('by_room',q=>q.eq('roomId',roomId)).collect()).length)).toBe(2)
+ expect(await t.run(async ctx=>(await ctx.db.query('auditLogs').withIndex('by_actor',q=>q.eq('actorId',sess.user.id)).collect()).filter(x=>x.event==='document.uploaded').length)).toBe(2)
+ await t.mutation(internal.admin.revokeMembership,{roomId,authUserId:sess.user.id})
+ await expect(actor.mutation(api.documents.findUpload,meta)).rejects.toThrow()
+})
