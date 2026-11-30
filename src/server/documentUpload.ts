@@ -24,16 +24,20 @@ export async function uploadDocument(request:Request){
   const target=new URL(uploadUrl);if(![new URL(convexUrl).origin,new URL(siteUrl).origin].includes(target.origin)||target.username||target.password||target.hash)return response(503)
   const form=await new Response(await boundedBody(request),{headers:{'Content-Type':contentType}}).formData()
   if(form.getAll('file').length!==1)return response(400)
-  const file=form.get('file'),titleFr=form.get('titleFr'),titleEn=form.get('titleEn'),category=form.get('category')
+  const file=form.get('file'),titleFr=form.get('titleFr'),titleEn=form.get('titleEn'),category=form.get('category'),uploadKey=form.get('uploadKey')
+  if(form.getAll('uploadKey').length>1||uploadKey!==null&&(typeof uploadKey!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(uploadKey)))return response(400)
   if(!(file instanceof File)||typeof titleFr!=='string'||typeof titleEn!=='string'||typeof category!=='string'||file.type!=='application/pdf'||!validUpload({titleFr,titleEn,category,sizeBytes:file.size}))return response(400)
   const bytes=new Uint8Array(await file.arrayBuffer());if(!isPdf(bytes))return response(400)
   const sha256=createHash('sha256').update(bytes).digest('hex')
+  const meta={roomId:roomId as Id<'rooms'>,titleFr,titleEn,category,sha256,sizeBytes:bytes.length,secret,...(typeof uploadKey==='string'?{uploadKey}:{})}
+  const confirmed=(documentId:Id<'documents'>)=>Response.json({ok:true,documentId},{status:201,headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}})
+  if(meta.uploadKey){const existing=await bridge.fetchAuthMutation(api.documents.findUpload,meta);if(existing)return confirmed(existing)}
   const uploaded=await fetch(target,{method:'POST',headers:{'Content-Type':'application/pdf'},body:bytes,redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)})
   if(!uploaded.ok)return response(502)
   const result=await uploaded.json() as {storageId?:unknown}
   if(typeof result.storageId!=='string'||result.storageId.length>128)return response(502)
   // Server-only upload URL and storage ID. Failed registration leaves a private orphan for reconciliation.
-  const documentId=await bridge.fetchAuthMutation(api.documents.completeUpload,{roomId:roomId as Id<'rooms'>,titleFr,titleEn,category,storageId:result.storageId as Id<'_storage'>,sha256,sizeBytes:bytes.length,secret})
-  return Response.json({ok:true,documentId},{status:201,headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}})
+  const documentId=await bridge.fetchAuthMutation(api.documents.completeUpload,{...meta,storageId:result.storageId as Id<'_storage'>})
+  return confirmed(documentId)
  }catch{return response(400)}
 }

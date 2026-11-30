@@ -129,10 +129,12 @@ test('confirmed upload retries attachment without sending the PDF again',async({
 test('inline import preserves selected order on first upload failure at 320px',async({page})=>{
  test.setTimeout(90000)
  await page.setViewportSize({width:320,height:844})
- const requests:string[]=[]
+ const requests:string[]=[],keys:string[]=[]
  await page.route('**/api/documents/upload?roomId=*',async route=>{
   const first=(route.request().postData()??'').includes('Financial statements 2026')
   requests.push(first?'first':'second')
+  const key=(route.request().postData()??'').match(/name="uploadKey"\r?\n\r?\n([a-f0-9-]{36})/)?.[1]
+  expect(key).toBeTruthy();keys.push(key!)
   const fail=requests.length===1
   await route.fulfill({status:fail?400:201,contentType:'application/json',body:JSON.stringify(fail?{ok:false}:{ok:true,documentId:first?'ordered-first':'ordered-second'})})
  })
@@ -150,6 +152,7 @@ test('inline import preserves selected order on first upload failure at 320px',a
  await expect(page.locator('[data-document-id="ordered-second"] .bk-doc')).toBeVisible()
  await expect(page.locator('[data-document-id="ordered-first"] .bk-doc')).toBeVisible()
  expect(requests).toEqual(['first','first','second'])
+ expect(keys[0]).toBe(keys[1]);expect(keys[2]).not.toBe(keys[0])
  const ids=await page.locator('[data-document-id="ordered-first"],[data-document-id="ordered-second"]').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('data-document-id')))
  expect(ids).toEqual(['ordered-first','ordered-second'])
 })
