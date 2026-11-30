@@ -86,12 +86,25 @@
 .pw-canvas{gap:8px;--paper-border:#e5ded5;--paper-ink:#241a14}
 .pw-canvas .pw-intro{gap:8px;align-items:center;padding:0 0 4px}
 .pw-canvas .pw-intro h2{font-size:18px;margin:0;letter-spacing:-.02em}
-.pw-canvas .pe{grid-template-columns:minmax(155px,200px) minmax(0,1fr);gap:12px;align-items:start}
+.pw-canvas .pe{grid-template-columns:minmax(210px,240px) minmax(0,1fr);gap:12px;align-items:start}
 .pw-canvas .pe.pe-list-collapsed{grid-template-columns:48px minmax(0,1fr)}
 .pw-canvas .pe-list-collapsed .pe-list-head strong{display:none}
-.pw-canvas .pe-list{border:0;border-radius:0;padding:6px;gap:6px;background:transparent}
-.pw-canvas .pe-item{min-height:42px;padding:7px 8px;border:0;border-radius:6px}
-.pw-canvas .pe-list nav{max-height:calc(100dvh - 230px);overflow-y:auto}
+.pw-canvas .pe-list{display:flex;flex-direction:column;align-items:stretch;border:0;border-radius:0;padding:6px;gap:6px;background:transparent;overflow:visible;min-height:0;max-height:none}
+.pw-canvas .pe-item{display:grid;grid-template-columns:20px minmax(0,1fr);align-items:start;flex:0 0 auto;width:100%;min-height:44px;height:auto;padding:8px;border:1px solid transparent;border-radius:7px;gap:8px;overflow:visible}
+.pw-canvas .pe-item>svg,.pw-canvas .pe-item>img{align-self:start;margin-top:2px}
+.pw-canvas .pe-item .pe-item-copy{display:grid;grid-template-rows:auto auto;gap:3px;min-width:0;align-content:start}
+.pw-canvas .pe-item .pe-item-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;white-space:normal;line-height:1.4;font-size:13px;font-weight:600}
+.pw-canvas .pe-item .pe-state{display:block;position:static;white-space:normal;overflow-wrap:anywhere;line-height:1.4;font-size:11px}
+.pw-canvas .pe-item.is-active{border-color:#edb99b}
+.pw-canvas .pe-list>*{flex-shrink:0;min-width:0}
+.pw-canvas .pw-search input{flex:1 1 0;min-width:0;width:auto;height:36px;background:transparent}
+.pw-canvas .pw-search svg{flex:none}
+.pw-canvas .pw-filter{height:36px}
+.pw-canvas .pe-list nav:focus-within{scroll-padding-block:4px}
+.pw-canvas .pe-actions .pe-save{margin-inline-start:auto}
+.pw-canvas .pe-actions .dr-btn{max-width:100%;min-width:0;white-space:normal;height:auto}
+
+.pw-canvas .pe-list nav{display:flex;flex-direction:column;align-items:stretch;gap:4px;max-height:max(100px,calc(100dvh - 260px));overflow-y:auto;overflow-x:hidden;min-height:0;scrollbar-gutter:stable;padding:2px 3px 4px 2px;overscroll-behavior-y:contain}
 .pw-canvas .pe-main{display:grid;gap:8px;background:transparent;border:0;padding:0}
 .pw-canvas .pe-head{position:sticky;top:0;z-index:5;background:#fbf7f2;border:0;border-bottom:1px solid var(--paper-border);border-radius:0;padding:6px 0;gap:5px}
 .pw-canvas .pe-meta{margin:0;font-size:12px}
@@ -161,3 +174,13 @@
 .pw-canvas .pe-preview-label{margin:0 0 10px}
 @container(max-width:760px){.pw-canvas .pe,.pw-canvas .pe.pe-list-collapsed{grid-template-columns:minmax(0,1fr);gap:6px}.pw-canvas .pe-list{padding:3px 0}.pw-canvas .pe-list nav{max-height:116px}.pw-canvas .pe-head{position:static}.pw-canvas .pe-actions .dr-btn{flex:0 1 auto;min-height:42px}.pw-canvas .pe-seg button{min-height:42px}.pw-canvas .pe-list-collapsed .pe-list-head strong{display:flex}.pw-paper{padding:12px 9px;min-height:60dvh}.pw-paper-tools span{width:100%;margin:0}.pw-canvas .pw-block,.pw-canvas .be-insert{padding-left:36px}.pw-block-gutter .be-handle{display:none}.pw-more{width:34px;height:44px}.pw-canvas .be-plus{min-height:36px;height:auto}.pw-canvas .pw-block-actions button{min-height:44px}.pw-canvas .be-body[data-block-type=paragraph] .be-area{font-size:16px}.pw-canvas .pw-command-items{grid-template-columns:minmax(0,1fr)}.pw-canvas .pw-paper-tools .be-add{min-height:44px}.pw-canvas .pw-paper-title .pe-title{font-size:25px}.pw-canvas .be-body .be-inline{flex-wrap:wrap}}
 @media(pointer:coarse){.pw-canvas .pw-more{min-height:44px;min-width:34px}.pw-canvas .be-plus{min-height:44px}.pw-canvas .pw-block-gutter .be-handle{display:none}.pw-canvas .pw-block-actions button{min-height:44px}}
+
+/* Align editor with the compact application shell; sticky controls below the global header. */
+.adm .pw-canvas .pe-list{max-height:none;top:72px}
+.adm .pw-canvas .pe-list nav{max-height:max(100px,calc(100dvh - 250px))}
+.adm .pw-canvas .pe-head{top:64px}
+.adm .pw-canvas .pw-paper{min-height:calc(100dvh - 188px);padding:clamp(12px,2.5cqw,30px)}
+@container(max-width:760px){.adm .pw-canvas .pe-list{top:auto}.adm .pw-canvas .pe-list nav{max-height:116px}.adm .pw-canvas .pe-head{top:auto}.adm .pw-canvas .pw-paper{padding:12px 9px;min-height:60dvh}}
+
+@container(max-width:950px){.pw-canvas .pe-actions .pe-save{margin-inline-start:0}}
+@container(max-width:760px){.pw-canvas .pe-list nav,.adm .pw-canvas .pe-list nav{max-height:min(220px,32dvh)}.pw-canvas .pe-item{min-height:44px}.pw-canvas .pe-actions .pe-save{flex:1 1 auto}.pw-canvas .pw-paper-tools span{margin-inline-start:0}}

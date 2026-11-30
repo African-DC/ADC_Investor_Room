@@ -77,3 +77,31 @@ test('single canvas and slash menu are accessible',async({page})=>{
  await page.getByRole('textbox',{name:'Rechercher un type de bloc'}).press('Enter')
  await expect(page.getByPlaceholder('Titre…').last()).toBeVisible()
 })
+
+for(const viewport of [{width:1365,height:632},{width:1024,height:600},{width:390,height:844},{width:320,height:568}])test('long page titles and statuses never overlap at '+viewport.width+'x'+viewport.height,async({page},info)=>{
+ test.setTimeout(90000)
+ await page.setViewportSize(viewport)
+ await page.emulateMedia({reducedMotion:'reduce'})
+ await page.goto('/dev-preview?state=admin-pages-overflow#pages')
+ const nav=page.getByRole('navigation',{name:'Pages de la salle'}),rows=nav.locator('.pe-item')
+ await expect(rows).toHaveCount(10)
+ await expect(rows.first()).toBeEnabled()
+ await page.evaluate(()=>document.fonts.ready)
+ const geometry=()=>rows.evaluateAll(items=>items.map((row,i)=>{const r=row.getBoundingClientRect(),title=row.querySelector('.pe-item-title')!.getBoundingClientRect(),meta=row.querySelector('.pe-state')!.getBoundingClientRect(),next=items[i+1]?.getBoundingClientRect();return {contained:title.top>=r.top-1&&meta.bottom<=r.bottom+1,separate:title.bottom<=meta.top+1,nonoverlap:!next||r.bottom<=next.top+1,horizontal:row.scrollWidth<=row.clientWidth+2}}))
+ await expect.poll(geometry).toEqual(Array.from({length:10},()=>({contained:true,separate:true,nonoverlap:true,horizontal:true})))
+ expect(await nav.evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true)
+ await rows.last().click()
+ await expect(page.getByRole('textbox',{name:'Titre français'})).toHaveValue(/Document de référence/)
+ if(viewport.width<=800){
+  await expect(nav).toHaveCount(0)
+ }else{
+  await expect(rows.last()).toHaveAttribute('aria-current','page')
+  await page.getByRole('button',{name:'Masquer la bibliothèque'}).click()
+  await expect(nav).toHaveCount(0)
+ }
+ await page.getByRole('button',{name:'Afficher la bibliothèque'}).click()
+ await expect(rows).toHaveCount(10)
+ await expect(rows.last()).toHaveAttribute('aria-current','page')
+ await expect.poll(geometry).toEqual(Array.from({length:10},()=>({contained:true,separate:true,nonoverlap:true,horizontal:true})))
+ await page.screenshot({path:info.outputPath('library-long-titles.png'),animations:'disabled'})
+})
