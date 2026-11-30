@@ -1,6 +1,6 @@
 import { query,mutation,internalMutation,internalQuery } from './_generated/server'
 import type { QueryCtx,MutationCtx } from './_generated/server'
-import type { Id } from './_generated/dataModel'
+import type { Doc,Id } from './_generated/dataModel'
 import { v } from 'convex/values'
 import { identity,grantsFor,acceptance } from './portal'
 import { internal } from './_generated/api'
@@ -22,22 +22,26 @@ async function access(ctx:QueryCtx|MutationCtx,roomId:Id<'rooms'>){
  if(!permits(user._id,room,grants,now,'room:read',undefined,nda))return null
  return {user,room,grants,nda,now}
 }
-async function versionFor(ctx:QueryCtx|MutationCtx,documentId:Id<'documents'>,roomId:Id<'rooms'>){
- const document=await ctx.db.get(documentId)
- if(!document||document.roomId!==roomId||document.status!=='published'||!document.currentVersionId)return null
+async function versionForDocument(ctx:QueryCtx|MutationCtx,document:Doc<'documents'>,roomId:Id<'rooms'>){
+ if(document.roomId!==roomId||document.status!=='published'||!document.currentVersionId)return null
  const version=await ctx.db.get(document.currentVersionId)
- if(!version||version.roomId!==roomId||version.documentId!==documentId||version.state!=='published'||version.scanStatus!=='clean'||version.mime!=='application/pdf'||!Number.isSafeInteger(version.sizeBytes)||version.sizeBytes<=0||version.sizeBytes>maxSize)return null
+ if(!version||version.roomId!==roomId||version.documentId!==document._id||version.state!=='published'||version.scanStatus!=='clean'||version.mime!=='application/pdf'||!Number.isSafeInteger(version.sizeBytes)||version.sizeBytes<=0||version.sizeBytes>maxSize)return null
  return {document,version}
 }
-export const list=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>{
+async function versionFor(ctx:QueryCtx|MutationCtx,documentId:Id<'documents'>,roomId:Id<'rooms'>){
+ const document=await ctx.db.get(documentId)
+ return document?versionForDocument(ctx,document,roomId):null
+}
+const documentItem=v.object({id:v.id('documents'),titleFr:v.string(),titleEn:v.string(),category:v.string(),version:v.number(),sizeBytes:v.number(),download:v.boolean()})
+export const list=query({args:{roomId:v.id('rooms')},returns:v.array(documentItem),handler:async(ctx,a)=>{
  const scope=await access(ctx,a.roomId)
  if(!scope)return []
- const rows=await ctx.db.query('documents').withIndex('by_room',q=>q.eq('roomId',a.roomId)).take(101)
+ const rows=await ctx.db.query('documents').withIndex('by_room_status',q=>q.eq('roomId',a.roomId).eq('status','published')).take(101)
  if(rows.length>100)throw Error('Pagination required')
  const items=[]
  for(const d of rows){
   if(!permits(scope.user._id,scope.room,scope.grants,scope.now,'document:read',d._id,scope.nda))continue
-  const result=await versionFor(ctx,d._id,a.roomId);if(!result?.version.storageId)continue
+  const result=await versionForDocument(ctx,d,a.roomId);if(!result?.version.storageId)continue
   items.push({id:d._id,titleFr:d.titleFr,titleEn:d.titleEn,category:d.category,version:result.version.version,sizeBytes:result.version.sizeBytes,download:permits(scope.user._id,scope.room,scope.grants,scope.now,'document:download',d._id,scope.nda)})
  }
  return items
