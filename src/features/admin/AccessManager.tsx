@@ -1,4 +1,5 @@
 import { useMemo,useState } from 'react'
+import type {DocumentPageLoader} from './DocumentsPanel'
 import { DocumentAccess } from './DocumentAccess'
 import {InvestorInvitation} from './InvestorInvitation'
 import { confirm } from '@ui-sdk/react/alert-dialog'
@@ -7,7 +8,7 @@ import { Users,Link2,ShieldCheck,ShieldX,Clock,CalendarRange,Copy,Check,Trash2,G
 import type { AdminCommand } from './contracts'
 type Grant={id:string;capability:string;resourceId:string|null;effect:string;startsAt?:number|null;expiresAt:number|null;revokedAt:number|null}
 type Applicant={id:string;name:string;email:string;organization:string;grants:Grant[]}
-type Item={id:string;title:string}
+type Item={id:string;title:string;status?:string}
 type Group={id:string;name:string;profileIds:string[]}
 type LinkRow={id:string;label:string;targets:{capability:string;resourceId?:string}[];email:string|null;startsAt:number;expiresAt:number;grantUntil:number|null;maxUses:number;uses:number;active:boolean;revoked:boolean}
 type Cap='room:read'|'section:read'|'document:read'|'document:download'
@@ -18,7 +19,7 @@ const day=(d:string,end=false)=>d?new Date(d+(end?'T23:59:59':'T00:00:00')).getT
 const fmt=(n:number)=>new Intl.DateTimeFormat('fr',{dateStyle:'medium'}).format(n)
 function state(g:Grant,now:number){if(g.revokedAt)return 'revoked';if(g.expiresAt&&g.expiresAt<=now)return 'expired';if(g.startsAt&&g.startsAt>now)return 'scheduled';return g.effect==='deny'?'denied':'active'}
 const stateLabel:Record<string,string>={active:'Actif',denied:'Refusé',scheduled:'Programmé',expired:'Expiré',revoked:'Révoqué'}
-export function AccessManager({reload,rooms,roomId,roomStatus,canManage=true,preview=false,investorEmailInvitesEnabled=false,canPublishRoom,applicants,sections,documents,documentsTruncated=false,groups,links,busy,run,createLink}:{reload:()=>Promise<void>;rooms:{id:string;name:string;status?:string}[];preview?:boolean;investorEmailInvitesEnabled?:boolean;roomId:string;roomStatus:string;canManage?:boolean;canPublishRoom:boolean;applicants:Applicant[];sections:Item[];documents:Item[];documentsTruncated?:boolean;groups:Group[];links:LinkRow[];busy:boolean;run:(c:AdminCommand,onSuccess?:()=>void)=>Promise<void>;createLink:(d:{label:string;targets:Target[];email?:string;startsAt:number;expiresAt:number;grantUntil?:number;maxUses:number})=>Promise<{url:string;link?:LinkRow}|null>}){
+export function AccessManager({reload,rooms,roomId,roomStatus,canManage=true,preview=false,investorEmailInvitesEnabled=false,canPublishRoom,applicants,sections,documents,documentsTruncated=false,loadDocumentPage,documentRevision,groups,links,busy,run,createLink}:{loadDocumentPage?:DocumentPageLoader;documentRevision?:unknown;reload:()=>Promise<void>;rooms:{id:string;name:string;status?:string}[];preview?:boolean;investorEmailInvitesEnabled?:boolean;roomId:string;roomStatus:string;canManage?:boolean;canPublishRoom:boolean;applicants:Applicant[];sections:Item[];documents:Item[];documentsTruncated?:boolean;groups:Group[];links:LinkRow[];busy:boolean;run:(c:AdminCommand,onSuccess?:()=>void)=>Promise<void>;createLink:(d:{label:string;targets:Target[];email?:string;startsAt:number;expiresAt:number;grantUntil?:number;maxUses:number})=>Promise<{url:string;link?:LinkRow}|null>}){
  const [tab,setTab]=useState<'people'|'documents'|'groups'|'links'>('people'),now=Date.now()
  const [selected,setSelected]=useState<string[]>([]),[targets,setTargets]=useState<Target[]>([{capability:'room:read'}]),[effect,setEffect]=useState<'allow'|'deny'>('allow'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[q,setQ]=useState('')
  const label=(t:Target)=>t.capability==='room:read'?'Entrée dans la salle':t.capability==='section:read'?(sections.find(s=>s.id===t.resourceId)?.title??'Rubrique'):(documents.find(d=>d.id===t.resourceId)?.title??'Document')+(t.capability==='document:download'?' · téléchargement':'')
@@ -28,7 +29,7 @@ export function AccessManager({reload,rooms,roomId,roomStatus,canManage=true,pre
  async function apply(){if(!selected.length||!targets.length)return;await run({kind:'setAccess',roomId,profileIds:selected,targets,effect,startsAt:day(from),expiresAt:day(to,true)})}
  return <div className="am">
   <section className={'am-room '+(roomStatus==='published'?'is-live':'')}><span className="am-room-icon">{roomStatus==='published'?<Globe2 size={22}/>:<Lock size={22}/>}</span><div><strong>{roomStatus==='published'?'Salle publiée':'Salle non publiée'}</strong><p>{roomStatus==='published'?'Les investisseurs autorisés voient les rubriques publiées.':'Aucun investisseur ne voit la salle, quels que soient ses droits.'}</p></div>{canPublishRoom&&<button className={'dr-btn'+(roomStatus==='published'?' ghost':'')} disabled={busy} onClick={()=>void run({kind:'roomStatus',roomId,status:roomStatus==='published'?'draft':'published'})}>{roomStatus==='published'?'Dépublier la salle':'Publier la salle'}</button>}</section>
-  {!preview&&investorEmailInvitesEnabled&&<InvestorInvitation rooms={rooms} selectedRoomId={roomId} sections={sections} documents={documents}/>}
+  {!preview&&investorEmailInvitesEnabled&&<InvestorInvitation rooms={rooms} selectedRoomId={roomId} sections={sections} documents={documents} documentsTruncated={documentsTruncated}/>}
   <nav className="am-tabs" role="tablist"><button role="tab" aria-selected={tab==='people'} onClick={()=>setTab('people')}><Users size={16}/>Investisseurs & droits</button>{canManage&&<button role="tab" aria-selected={tab==='documents'} onClick={()=>setTab('documents')}><FileText size={16}/>Par document</button>}<button role="tab" aria-selected={tab==='groups'} onClick={()=>setTab('groups')}><UsersRound size={16}/>Groupes ({groups.length})</button><button role="tab" aria-selected={tab==='links'} onClick={()=>setTab('links')}><Link2 size={16}/>Liens temporaires ({links.filter(l=>l.active).length})</button></nav>
   {tab==='people'&&<div className="am-grid">
    <aside className="am-people"><input className="am-search" placeholder="Rechercher un investisseur…" value={q} onChange={e=>setQ(e.target.value)}/>
@@ -51,7 +52,7 @@ export function AccessManager({reload,rooms,roomId,roomStatus,canManage=true,pre
     {one&&<section className="am-card"><h3><LayoutList size={18}/>Droits de {one.name}</h3>{one.grants.length?<table className="am-table"><thead><tr><th>Élément</th><th>Statut</th><th>Période</th><th/></tr></thead><tbody>{[...one.grants].sort((a,b)=>(a.revokedAt?1:0)-(b.revokedAt?1:0)).map(g=>{const st=state(g,now);return <tr key={g.id} className={'st-'+st}><td>{g.capability==='document:download'?<Download size={14}/>:<Eye size={14}/>} {label({capability:g.capability as Cap,resourceId:g.resourceId??undefined})}</td><td><span className={'am-badge b-'+st}>{stateLabel[st]}</span></td><td>{g.startsAt?fmt(g.startsAt):'—'} → {g.expiresAt?fmt(g.expiresAt):'illimité'}</td><td>{!g.revokedAt&&<button className="be-x" aria-label="Révoquer" disabled={busy} onClick={()=>void run({kind:'revokeMany',roomId,grantIds:[g.id]})}><Trash2 size={14}/></button>}</td></tr>})}</tbody></table>:<p className="am-help">Aucun droit pour le moment.</p>}
      {one.grants.some(g=>!g.revokedAt)&&<button className="dr-btn ghost danger" disabled={busy} onClick={async()=>{if(await ask('Révoquer tous les droits de '+one.name+' ?'))void run({kind:'revokeMany',roomId,grantIds:one.grants.filter(g=>!g.revokedAt).map(g=>g.id)})}}><Trash2 size={15}/>Tout révoquer</button>}</section>}
    </div></div>}
-  {tab==='documents'&&canManage&&<DocumentAccess roomId={roomId} roomStatus={roomStatus} documents={documents} applicants={applicants} busy={busy} run={run}/>}
+  {tab==='documents'&&canManage&&<DocumentAccess roomId={roomId} roomStatus={roomStatus} loadPage={loadDocumentPage} revision={documentRevision} documents={documents} applicants={applicants} busy={busy} run={run}/>}
   {tab==='groups'&&<Groups roomId={roomId} applicants={applicants} groups={groups} busy={busy} run={run}/>}
   {tab==='links'&&<Links reload={reload} sections={sections} documents={documents} links={links} label={label} busy={busy} run={run} roomId={roomId} createLink={createLink}/>}
  </div>
