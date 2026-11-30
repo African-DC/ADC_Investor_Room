@@ -1,4 +1,4 @@
-import { query,mutation,internalMutation } from './_generated/server'
+import { query,mutation,internalMutation,internalQuery } from './_generated/server'
 import type { QueryCtx,MutationCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { v } from 'convex/values'
@@ -188,3 +188,26 @@ export const reviewUrl=query({args:{roomId:v.id('rooms'),documentId:v.id('docume
  const version=await ctx.db.get(d.currentVersionId);if(!version||version.state!=='draft'||!version.storageId)return null
  return await ctx.storage.getUrl(version.storageId)
 }})
+
+// Operator-only, read-only inventory. A candidate is NOT permission to delete.
+// Pin asOf across pages; the grace period protects recent in-flight uploads.
+const STORAGE_AUDIT_PAGE=50
+const STORAGE_AUDIT_GRACE_MS=24*60*60*1000
+export const auditStorage=internalQuery({
+ args:{cursor:v.union(v.null(),v.string()),asOf:v.number()},
+ returns:v.object({cursor:v.string(),done:v.boolean(),scanned:v.number(),referenced:v.number(),recent:v.number(),other:v.number(),candidateBytes:v.number(),candidates:v.array(v.object({storageId:v.id('_storage'),createdAt:v.number(),sizeBytes:v.number()}))}),
+ handler:async(ctx,a)=>{
+  if(!Number.isSafeInteger(a.asOf)||a.asOf<STORAGE_AUDIT_GRACE_MS)throw Error('Invalid audit timestamp')
+  const page=await ctx.db.system.query('_storage').paginate({cursor:a.cursor,numItems:STORAGE_AUDIT_PAGE})
+  const result={cursor:page.continueCursor,done:page.isDone,scanned:page.page.length,referenced:0,recent:0,other:0,candidateBytes:0,candidates:[] as {storageId:Id<'_storage'>;createdAt:number;sizeBytes:number}[]}
+  for(const object of page.page){
+   // Protect all document versions, including archived, rejected and superseded versions.
+   if(await ctx.db.query('documentVersions').withIndex('by_storage',q=>q.eq('storageId',object._id)).first()){result.referenced++;continue}
+   if(object.contentType!=='application/pdf'){result.other++;continue}
+   if(object._creationTime>=a.asOf-STORAGE_AUDIT_GRACE_MS){result.recent++;continue}
+   result.candidates.push({storageId:object._id,createdAt:object._creationTime,sizeBytes:object.size})
+   result.candidateBytes+=object.size
+  }
+  return result
+ }
+})
