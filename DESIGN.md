@@ -31,3 +31,5 @@ Editorial notices: compact bell and unread count in the editorial workspace, exp
 Scheduled publication uses the existing compact approval toolbar with explicitly labelled UTC date/time, pending status and cancel action. The current public version stays visible until actual publication; a blocked schedule is visible to editors without claiming success.
 
 Inline import stop action remains keyboard-accessible outside the disabled editing controls during batch work. Distinguish an uploaded-but-unattached PDF from failed upload; retain confirmed IDs for attachment-only retry without a false completion.
+
+Investor library: a compact bilingual load-more button under the existing document list, visible for empty intermediate pages; loaded counts are not totals. Inline failure/retry and explicit refresh reset. Embedded PDF metadata is resolved independently for the opened section; unavailable references are not displayed. Preserve existing document actions, typography and mobile layout.
