@@ -5,6 +5,7 @@ const id=z.string().min(1).max(128)
 const base=z.object({roomId:id})
 export const adminCommand=z.discriminatedUnion('kind',[
  base.extend({kind:z.literal('grant'),profileId:id,capability:z.enum(['room:read','section:read']),sectionId:id.optional(),effect:z.enum(['allow','deny']),expiresAt:z.number().finite().optional()}),
+ base.extend({kind:z.literal('setDocumentAccess'),profileId:id,documentId:id,mode:z.enum(['none','view','download']),expiresAt:z.number().finite().optional(),expectedGrantIds:z.array(id).max(200)}),
  base.extend({kind:z.literal('grantDocument'),profileId:id,documentId:id,capability:z.enum(['document:read','document:download']),effect:z.enum(['allow','deny']),expiresAt:z.number().finite().optional()}),
  base.extend({kind:z.literal('financeDraft'),sectionId:id,metricKind:z.enum(kinds),scope:z.string().trim().min(1).max(120),periodStart:z.string().max(10),periodEnd:z.string().max(10),definitionFr:z.string().trim().min(1).max(2000),definitionEn:z.string().trim().min(1).max(2000),value:z.number().int().safe(),unit:z.enum(['XOF','count']),evidenceVersionIds:z.array(id).min(1).max(10)}),
  base.extend({kind:z.literal('financeTransition'),metricId:id,action:z.enum(['submit','publish','archive'])}),

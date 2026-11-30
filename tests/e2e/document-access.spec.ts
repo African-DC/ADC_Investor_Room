@@ -1,0 +1,15 @@
+import {test,expect} from '@playwright/test'
+for(const width of [320,1440])test('document permission controls at '+width+'px',async({page})=>{
+ test.setTimeout(90000)
+ await page.setViewportSize({width,height:844})
+ await page.goto('/dev-preview?state=admin#documents')
+ await page.getByRole('button',{name:'Droits du document'}).click()
+ await page.getByRole('button',{name:/Investisseur Démo/}).click()
+ await page.getByRole('button',{name:/Consultation seule/}).click()
+ await expect(page.getByLabel('Durée de l’autorisation')).toHaveValue('30')
+ await expect.poll(()=>page.locator('.dac').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true)
+ await page.getByRole('button',{name:'Enregistrer les droits'}).click()
+ await expect(page.getByRole('button',{name:'Appliquer les droits'})).toBeVisible()
+ await page.getByRole('button',{name:'Annuler',exact:true}).click()
+ await expect(page.getByRole('button',{name:'Enregistrer les droits'})).toBeEnabled()
+})

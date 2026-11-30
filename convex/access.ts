@@ -45,6 +45,32 @@ export const setAccess=mutation({args:{roomId:v.id('rooms'),profileIds:v.array(v
  await ctx.db.insert('auditLogs',{actorId:user._id,event:'access.batch_'+a.effect+':'+count,resourceId:a.roomId,at:now})
  return {count}
 }})
+/** Atomic, explicit per-document policy. Historical exact grants are revoked, not deleted. */
+export async function replaceDocumentAccess(ctx:MutationCtx,a:{roomId:Id<'rooms'>;profileId:Id<'investorProfiles'>;documentId:Id<'documents'>;mode:'none'|'view'|'download';expiresAt?:number;expectedGrantIds:string[]},actorId:string,now=Date.now()){
+ const doc=await ctx.db.get(a.documentId),applicant=await ctx.db.query('roomApplicants').withIndex('by_room_profile',q=>q.eq('roomId',a.roomId).eq('profileId',a.profileId)).unique()
+ const profile=applicant?await ctx.db.get(a.profileId):null
+ if(!doc||doc.roomId!==a.roomId||!profile)throw Error('Invalid scope')
+ checkWindow(undefined,a.expiresAt,now)
+ const grants=await ctx.db.query('accessGrants').withIndex('by_user_room',q=>q.eq('authUserId',profile.authUserId).eq('roomId',a.roomId)).take(201)
+ const applicable=grants.filter(g=>g.revokedAt===undefined&&(g.expiresAt===undefined||g.expiresAt>now)&&(g.capability==='document:read'||g.capability==='document:download'))
+ if(applicable.some(g=>!g.resourceId))throw Error('Broad document grants require advanced review')
+ const exact=applicable.filter(g=>g.resourceId===a.documentId)
+ if(JSON.stringify(exact.map(g=>String(g._id)).sort())!==JSON.stringify([...a.expectedGrantIds].sort()))throw Error('Document access changed')
+ // Preserve existing audit history and never exceed the dashboard's current bounded grant capacity.
+ if(grants.length>198)throw Error('Access review required')
+ for(const g of exact)await ctx.db.patch(g._id,{revokedAt:now})
+ for(const capability of ['document:read','document:download'] as const){
+  const allowed=a.mode==='download'||(a.mode==='view'&&capability==='document:read')
+  await ctx.db.insert('accessGrants',{authUserId:profile.authUserId,roomId:a.roomId,resourceId:a.documentId,capability,effect:allowed?'allow':'deny',expiresAt:allowed?a.expiresAt:undefined})
+ }
+ await ctx.db.insert('auditLogs',{actorId,event:'document.access_'+a.mode,resourceId:a.documentId,at:now})
+ return {ok:true}
+}
+export const setDocumentAccess=mutation({args:{roomId:v.id('rooms'),profileId:v.id('investorProfiles'),documentId:v.id('documents'),mode:v.union(v.literal('none'),v.literal('view'),v.literal('download')),expiresAt:v.optional(v.number()),expectedGrantIds:v.array(v.string())},handler:async(ctx,a)=>{
+ const {user}=await admin(ctx,a.roomId,'access:manage')
+ if(a.expectedGrantIds.length>200)throw Error('Invalid scope')
+ return replaceDocumentAccess(ctx,a,user._id)
+}})
 export const revokeMany=mutation({args:{roomId:v.id('rooms'),grantIds:v.array(v.id('accessGrants'))},handler:async(ctx,a)=>{
  const {user}=await admin(ctx,a.roomId,'access:manage'),now=Date.now();if(a.grantIds.length>MAX_BATCH)throw new Error('Batch too large')
  for(const id of a.grantIds){const g=await ctx.db.get(id);if(!g||g.roomId!==a.roomId)throw new Error('Unavailable');if(g.revokedAt===undefined)await ctx.db.patch(id,{revokedAt:now})}
