@@ -125,3 +125,31 @@ test('confirmed upload retries attachment without sending the PDF again',async({
  await expect(page.getByText('Rattachements : 2 · Lot terminé')).toBeVisible()
  expect(count).toBe(1)
 })
+
+test('inline import preserves selected order on first upload failure at 320px',async({page})=>{
+ test.setTimeout(90000)
+ await page.setViewportSize({width:320,height:844})
+ const requests:string[]=[]
+ await page.route('**/api/documents/upload?roomId=*',async route=>{
+  const first=(route.request().postData()??'').includes('Financial statements 2026')
+  requests.push(first?'first':'second')
+  const fail=requests.length===1
+  await route.fulfill({status:fail?400:201,contentType:'application/json',body:JSON.stringify(fail?{ok:false}:{ok:true,documentId:first?'ordered-first':'ordered-second'})})
+ })
+ await page.goto('/dev-preview?state=admin#pages')
+ await page.getByRole('button',{name:'Importer un document',exact:true}).click()
+ const picker=page.getByLabel('Choisir des fichiers PDF')
+ await expect(picker).toBeEnabled()
+ await picker.setInputFiles([pdf('États_financiers_2026.pdf'),pdf('Rapport technique.pdf')])
+ const action=page.getByRole('button',{name:'Importer et joindre le lot (2)',exact:true})
+ await action.click()
+ await expect(page.getByText('Import interrompu sur un PDF en échec.',{exact:false})).toBeVisible()
+ expect(requests).toEqual(['first'])
+ await expect(page.locator('[data-document-id="ordered-second"]')).toHaveCount(0)
+ await action.click()
+ await expect(page.locator('[data-document-id="ordered-second"] .bk-doc')).toBeVisible()
+ await expect(page.locator('[data-document-id="ordered-first"] .bk-doc')).toBeVisible()
+ expect(requests).toEqual(['first','first','second'])
+ const ids=await page.locator('[data-document-id="ordered-first"],[data-document-id="ordered-second"]').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('data-document-id')))
+ expect(ids).toEqual(['ordered-first','ordered-second'])
+})
