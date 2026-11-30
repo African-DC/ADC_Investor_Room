@@ -43,6 +43,7 @@ export const draft=internalMutation({args:{roomId:v.id('rooms'),slug:v.string(),
  staging();const actor=text(a.operatorId,200),slug=text(a.slug,80)
  const bf=parseBlocks(a.blocksFr),be=parseBlocks(a.blocksEn)
  if(!/^[a-z0-9-]+$/.test(slug)||!categories.includes(a.category)||!Number.isSafeInteger(a.order)||!await ctx.db.get(a.roomId))throw new Error('Invalid section')
+ for(const b of [...(bf??[]),...(be??[])])if(b.type==='document'&&b.documentId){const id=ctx.db.normalizeId('documents',b.documentId);const d=id?await ctx.db.get(id):null;if(!d||d.roomId!==a.roomId)throw Error('Invalid document reference')}
  let section=await ctx.db.query('sections').withIndex('by_room_slug',q=>q.eq('roomId',a.roomId).eq('slug',slug)).unique()
  if(!section){const id=await ctx.db.insert('sections',{roomId:a.roomId,slug,category:a.category,order:a.order});section=await ctx.db.get(id)}
  if(!section||section.category!==a.category||section.order!==a.order)throw new Error('Section metadata cannot change through draft')
