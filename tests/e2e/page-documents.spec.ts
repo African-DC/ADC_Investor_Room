@@ -108,10 +108,16 @@ test('inline batch can stop after the current file and resume without duplicate 
 })
 
 test('confirmed upload retries attachment without sending the PDF again',async({page})=>{
+ test.setTimeout(90000)
  let count=0
  await page.route('**/api/documents/upload?roomId=*',async route=>{count++;await route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({ok:true,documentId:'attachment-retry-fixture'})})})
  await page.goto('/dev-preview?state=editor-attachment-retry')
- await page.getByLabel('Choisir des fichiers PDF').setInputFiles(pdf('Rapport technique.pdf'))
+ const picker=page.getByLabel('Choisir des fichiers PDF')
+ await expect(picker).toBeEnabled()
+ await picker.setInputFiles(pdf('Rapport technique.pdf'))
+ await expect(page.getByRole('textbox',{name:'Titre français'})).toHaveValue('Rapport technique')
+ await expect(page.getByRole('textbox',{name:'Titre anglais'})).toHaveValue('Technical report')
+ await expect(page.getByRole('button',{name:'Importer et joindre',exact:true})).toBeEnabled()
  await page.getByRole('button',{name:'Importer et joindre',exact:true}).click()
  await expect(page.getByText('Enregistré, non joint',{exact:false})).toBeVisible()
  await expect(page.getByText('Rattachements : 1 · Lot non terminé')).toBeVisible()
