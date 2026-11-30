@@ -9,6 +9,8 @@ import type { AdminCapability } from './lib/adminPolicy'
 import { v } from 'convex/values'
 import { requireMfa } from './mfa'
 import { imagesFor,imageIdsIn } from './media'
+import { currentPublication } from './lib/roomPolicy'
+import { MAX_UPLOAD } from '../src/features/documents/uploadRules'
 const cap=v.union(v.literal('investors:read'),v.literal('access:manage'),v.literal('content:edit'),v.literal('content:review'),v.literal('finance:edit'),v.literal('finance:review'),v.literal('crm:read'),v.literal('crm:edit'),v.literal('qa:read'),v.literal('qa:reply'),v.literal('analytics:read'),v.literal('technical:read'))
 function enabled(){return process.env.ADC_STAGING_ADMIN_UI==='true'&&process.env.ADC_STAGING_CMS==='true'}
 export async function admin(ctx:QueryCtx|MutationCtx,roomId:Id<'rooms'>,capability?:AdminCapability){
@@ -96,6 +98,36 @@ export async function readDashboard(ctx:QueryCtx,a:{roomId:Id<'rooms'>},actor:Aw
  const images=await imagesFor(ctx,room._id,sections.flatMap(s=>s.latest?[...imageIdsIn(s.latest.blocksFr),...imageIdsIn(s.latest.blocksEn)]:[]))
  return {room:{id:room._id,name:room.name,description:room.description??'',status:room.status},capabilities,applicants,sections,documents,images,reviewers}
 }
+// Administrative read-only preview. Never impersonates a real investor or grants access.
+export async function readPublishedPreview(ctx:QueryCtx,roomId:Id<'rooms'>){
+ const room=await ctx.db.get(roomId)
+ if(!room||room.status==='archived')return null
+ const rows=await ctx.db.query('sections').withIndex('by_room',q=>q.eq('roomId',roomId)).take(101)
+ if(rows.length>100)throw Error('Pagination required')
+ const sections=[]
+ for(const section of rows){
+  const version=section.publishedVersionId?await ctx.db.get(section.publishedVersionId):null
+  const projection=currentPublication(section,version)
+  if(projection&&version)sections.push({...projection,versionId:version._id,slug:section.slug,category:section.category,order:section.order})
+ }
+ const images=await imagesFor(ctx,roomId,sections.flatMap(s=>[...imageIdsIn(s.blocksFr),...imageIdsIn(s.blocksEn)]))
+ const docs=await ctx.db.query('documents').withIndex('by_room',q=>q.eq('roomId',roomId)).take(101)
+ if(docs.length>100)throw Error('Pagination required')
+ const documents=[]
+ for(const d of docs){
+  if(d.status!=='published'||!d.currentVersionId)continue
+  const version=await ctx.db.get(d.currentVersionId)
+  if(!version||version.roomId!==roomId||version.documentId!==d._id||version.state!=='published'||version.scanStatus!=='clean'||version.mime!=='application/pdf'||!version.storageId||!Number.isSafeInteger(version.sizeBytes)||version.sizeBytes<=0||version.sizeBytes>MAX_UPLOAD)continue
+  documents.push({id:d._id,titleFr:d.titleFr,titleEn:d.titleEn,category:d.category,version:version.version,sizeBytes:version.sizeBytes,download:false})
+ }
+ const selected={id:room._id,name:room.name}
+ return {name:'ADC',rooms:[selected],room:selected,nda:null,sections:sections.sort((a,b)=>a.order-b.order),images,documents}
+}
+export const publishedPreview=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>{
+ const {membership}=await admin(ctx,a.roomId)
+ if(!membership.capabilities.includes('content:edit')&&!membership.capabilities.includes('content:review'))throw Error('Unauthorized')
+ return readPublishedPreview(ctx,a.roomId)
+}})
 export const dashboard=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>readDashboard(ctx,a,await admin(ctx,a.roomId))})
 export const grant=mutation({args:{roomId:v.id('rooms'),profileId:v.id('investorProfiles'),capability:v.union(v.literal('room:read'),v.literal('section:read')),sectionId:v.optional(v.id('sections')),effect:v.union(v.literal('allow'),v.literal('deny')),expiresAt:v.optional(v.number())},handler:async(ctx,a):Promise<Id<'accessGrants'>>=>{
  const {user}=await admin(ctx,a.roomId,'access:manage')

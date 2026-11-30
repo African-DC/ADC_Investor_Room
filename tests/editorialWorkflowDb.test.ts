@@ -3,7 +3,7 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest'
 import {convexTest} from 'convex-test'
 import schema from '../convex/schema'
 import {internal,api} from '../convex/_generated/api'
-import {readSectionHistory} from '../convex/admin'
+import {readSectionHistory,readPublishedPreview} from '../convex/admin'
 const modules=import.meta.glob(['../convex/**/*.*s','!../convex/**/*.test.ts'])
 beforeEach(()=>vi.stubEnv('ADC_STAGING_CMS','true'))
 afterEach(()=>vi.unstubAllEnvs())
@@ -87,4 +87,22 @@ it('restores historical content into a new draft, with strict scope and immutabl
  expect(row?.reviewerId).toBeUndefined()
  expect((await t.run(ctx=>ctx.db.get(sectionId)))?.publishedVersionId).toBe(first)
  await expect(t.mutation(internal.stagingCms.publish,{versionId:restored,operatorId:'reviewer'})).rejects.toThrow()
+})
+
+it('administrative preview projects only published same-room content and denies anonymous calls',async()=>{
+ const t=convexTest(schema,modules)
+ vi.stubEnv('ADC_STAGING_ADMIN_UI','true')
+ const roomId=await t.mutation(internal.stagingCms.createRoom,{name:'Preview fixture',organizationId:'fixture',operatorId:'author'})
+ const other=await t.mutation(internal.stagingCms.createRoom,{name:'Other',organizationId:'fixture',operatorId:'author'})
+ const args={roomId,slug:'preview-fixture',category:'company',order:1,titleFr:'Live fixture',titleEn:'Live fixture',bodyFr:'Live',bodyEn:'Live',source:'Fixture',operatorId:'author'}
+ const v1=await t.mutation(internal.stagingCms.draft,{...args,expectedVersionId:null})
+ await t.mutation(internal.stagingCms.submit,{versionId:v1,operatorId:'author'})
+ await t.mutation(internal.stagingCms.reviewDecision,{versionId:v1,operatorId:'reviewer',action:'approve'})
+ await t.mutation(internal.stagingCms.publish,{versionId:v1,operatorId:'reviewer'})
+ await t.mutation(internal.stagingCms.draft,{...args,titleFr:'Secret draft',expectedVersionId:v1})
+ await t.mutation(internal.stagingCms.draft,{...args,roomId:other,titleFr:'Other private draft',expectedVersionId:null})
+ const preview=await t.run(ctx=>readPublishedPreview(ctx,roomId))
+ expect(preview?.sections.map(s=>s.titleFr)).toEqual(['Live fixture'])
+ expect(preview?.documents).toEqual([])
+ await expect(t.query(api.admin.publishedPreview,{roomId})).rejects.toThrow()
 })
