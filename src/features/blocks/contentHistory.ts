@@ -48,3 +48,10 @@ export function insertCopies(blocks:Block[],at:number,copies:Block[]):Block[]|nu
  const next=[...blocks.slice(0,at),...cloned,...blocks.slice(at)]
  return JSON.stringify(next).length<=MAX_BLOCKS_JSON?next:null
 }
+
+/** Move one block to its final zero-based position. Invalid/stale operations are no-ops. */
+export function moveBlock(blocks:Block[],id:string,to:number):Block[]{
+ const from=blocks.findIndex(b=>b.id===id)
+ if(from<0||!Number.isInteger(to)||to<0||to>=blocks.length||from===to)return blocks
+ const next=[...blocks],item=next.splice(from,1)[0];next.splice(to,0,item);return next
+}

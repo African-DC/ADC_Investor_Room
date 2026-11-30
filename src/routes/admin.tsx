@@ -104,6 +104,16 @@ const technical=createServerFn({method:'POST'}).validator(z.object({roomId:z.str
 const mfaCode=z.object({code:z.string().trim().min(6).max(12)})
 const sameOrigin=()=>{const origin=process.env.ADC_APP_ORIGIN;return !!origin&&getRequestHeader('origin')===origin}
 
+const noticesRead=createServerFn({method:'GET'}).validator(z.object({roomId:z.string().min(1).max(128)})).handler(async({data})=>{
+ setResponseHeaders(new Headers(headers()))
+ const bridge=getAuthBridge();if(!bridge||!adminAllowed())throw Error('Unavailable')
+ return bridge.fetchAuthQuery(api.admin.editorialNotices,{roomId:data.roomId as Id<'rooms'>})
+})
+const noticeRead=createServerFn({method:'POST'}).validator(z.object({roomId:z.string().min(1).max(128),noticeId:z.string().min(1).max(128),createdAt:z.number().finite()})).handler(async({data})=>{
+ setResponseHeaders(new Headers(headers()))
+ const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())throw Error('Unavailable')
+ return bridge.fetchAuthMutation(api.admin.readEditorialNotice,{roomId:data.roomId as Id<'rooms'>,noticeId:data.noticeId as Id<'editorialNotifications'>,createdAt:data.createdAt})
+})
 const recoveryKey=z.object({roomId:z.string().min(1).max(128),sectionId:z.string().min(1).max(128)})
 const recoveryRead=createServerFn({method:'GET'}).validator(recoveryKey).handler(async({data})=>{
  setResponseHeaders(new Headers(headers()))
@@ -182,7 +192,7 @@ const touch=createServerFn({method:'POST'}).handler(async()=>{
 export const Route=createFileRoute('/admin')({headers,validateSearch:search,beforeLoad:async({search})=>{
  const state=await load({data:search});if(!state)throw redirect({to:'/connexion',search:{next:'/admin'}});return {state}
 },component:Page})
-function Page(){const {state}=Route.useRouteContext();if(state.problem)return <AdminProblem problem={state.problem}/>;if(state.mfa)return <DeferredPanel><MfaGate status={state.mfa} begin={()=>mfaBegin()} confirm={code=>mfaConfirm({data:{code}})} verify={code=>mfaVerify({data:{code}})}/></DeferredPanel>;return <DeferredPanel><AdminTransport uploadImage={f=>uploadImage({data:{...f,roomId:state.dashboard.room.id}})} reviewUrl={documentId=>reviewUrl({data:{roomId:state.dashboard.room.id,documentId}})} createLink={d=>createLink({data:{...d,roomId:state.dashboard.room.id}})} key={state.dashboard.room.id} initial={state} verifySession={()=>verifySession({data:{roomId:state.dashboard.room.id}})} touch={()=>touch()} reload={async()=>{const next=await load({data:{roomId:state.dashboard.room.id}});if(next?.problem==='throttled')throw Error('rate-limit');if(next?.problem==='unavailable')throw Error('Temporary refresh failure');return next&&!next.mfa&&!next.problem?next:null}} command={data=>command({data})} recovery={{read:sectionId=>recoveryRead({data:{roomId:state.dashboard.room.id,sectionId}}),write:(sectionId,baseVersionId,payload,expectedUpdatedAt)=>recoveryWrite({data:{roomId:state.dashboard.room.id,sectionId,baseVersionId,payload,expectedUpdatedAt}}),discard:(sectionId,updatedAt)=>recoveryDiscard({data:{roomId:state.dashboard.room.id,sectionId,updatedAt}})}} sectionHistory={(sectionId,before,versionId)=>sectionHistory({data:{roomId:state.dashboard.room.id,sectionId,before,versionId}})} history={profileId=>history({data:{roomId:state.dashboard.room.id,profileId}})} questionRead={questionId=>questionRead({data:{roomId:state.dashboard.room.id,questionId}})} technical={(key,draft)=>technical({data:{roomId:state.dashboard.room.id,key,draft}})}/></DeferredPanel>}
+function Page(){const {state}=Route.useRouteContext();if(state.problem)return <AdminProblem problem={state.problem}/>;if(state.mfa)return <DeferredPanel><MfaGate status={state.mfa} begin={()=>mfaBegin()} confirm={code=>mfaConfirm({data:{code}})} verify={code=>mfaVerify({data:{code}})}/></DeferredPanel>;return <DeferredPanel><AdminTransport uploadImage={f=>uploadImage({data:{...f,roomId:state.dashboard.room.id}})} reviewUrl={documentId=>reviewUrl({data:{roomId:state.dashboard.room.id,documentId}})} createLink={d=>createLink({data:{...d,roomId:state.dashboard.room.id}})} key={state.dashboard.room.id} initial={state} verifySession={()=>verifySession({data:{roomId:state.dashboard.room.id}})} touch={()=>touch()} reload={async()=>{const next=await load({data:{roomId:state.dashboard.room.id}});if(next?.problem==='throttled')throw Error('rate-limit');if(next?.problem==='unavailable')throw Error('Temporary refresh failure');return next&&!next.mfa&&!next.problem?next:null}} command={data=>command({data})} notifications={{load:()=>noticesRead({data:{roomId:state.dashboard.room.id}}),markRead:(noticeId,createdAt)=>noticeRead({data:{roomId:state.dashboard.room.id,noticeId,createdAt}})}} recovery={{read:sectionId=>recoveryRead({data:{roomId:state.dashboard.room.id,sectionId}}),write:(sectionId,baseVersionId,payload,expectedUpdatedAt)=>recoveryWrite({data:{roomId:state.dashboard.room.id,sectionId,baseVersionId,payload,expectedUpdatedAt}}),discard:(sectionId,updatedAt)=>recoveryDiscard({data:{roomId:state.dashboard.room.id,sectionId,updatedAt}})}} sectionHistory={(sectionId,before,versionId)=>sectionHistory({data:{roomId:state.dashboard.room.id,sectionId,before,versionId}})} history={profileId=>history({data:{roomId:state.dashboard.room.id,profileId}})} questionRead={questionId=>questionRead({data:{roomId:state.dashboard.room.id,questionId}})} technical={(key,draft)=>technical({data:{roomId:state.dashboard.room.id,key,draft}})}/></DeferredPanel>}
 function AdminTransport(props:ComponentProps<typeof AdminRoom>){
  if(!liveConvexEnabled())return <AdminRoom {...props}/>
  return <LiveConvex><SocketAdmin {...props}/></LiveConvex>
@@ -208,7 +218,13 @@ function SocketAdmin(props:ComponentProps<typeof AdminRoom>){
   const {identity,dashboard,panels}=result
   return {identity,dashboard:{...props.initial.dashboard,...dashboard,...panels,metrics:panels.metrics??[],contacts:panels.contacts??[],questions:panels.questions??[]}}
  }
- return <AdminRoom {...props} investorEmailInvitesEnabled verifySession={verifySession} subscribeSession={subscribeSession} reload={reload}
+ const subscribeNotices=useCallback<NonNullable<NonNullable<ComponentProps<typeof AdminRoom>['notifications']>['subscribe']>>(onResult=>{
+  if(!ready){onResult(null);return ()=>{}}
+  const watch=client.watchQuery(api.admin.editorialNotices,{roomId})
+  const update=()=>{try{const value=watch.localQueryResult();if(value)onResult(value)}catch{onResult(null)}}
+  const stop=watch.onUpdate(update);update();return stop
+ },[client,ready,roomId])
+ return <AdminRoom {...props} notifications={{load:async()=>{if(!ready)throw Error('Unavailable');return client.query(api.admin.editorialNotices,{roomId})},markRead:async (noticeId,createdAt)=>{if(!ready)throw Error('Unavailable');return client.mutation(api.admin.readEditorialNotice,{roomId,noticeId:noticeId as Id<'editorialNotifications'>,createdAt})},subscribe:subscribeNotices}} investorEmailInvitesEnabled verifySession={verifySession} subscribeSession={subscribeSession} reload={reload}
    uploadImage={async file=>{if(!ready)return null;try{return await client.mutation(api.media.upload,{roomId,...file})}catch(error){console.warn('[adc:media] upload failed',safeAuthFailure(error));return null}}}
    renderEmails={panel=><LiveEmailLog {...panel}/>}
    renderCrm={panel=><LiveCrm {...panel}/>}

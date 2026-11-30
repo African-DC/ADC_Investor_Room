@@ -1,7 +1,7 @@
 // Isolated staging UI only. Explicit memberships, no auto-enrollment, MFA still required for production.
 import { query,mutation,internalMutation } from './_generated/server'
 import type { QueryCtx,MutationCtx } from './_generated/server'
-import type { Id } from './_generated/dataModel'
+import type { Id,Doc } from './_generated/dataModel'
 import { internal } from './_generated/api'
 import { authComponent } from './auth'
 import { hasAdminCapability } from './lib/adminPolicy'
@@ -86,7 +86,7 @@ export async function readDashboard(ctx:QueryCtx,a:{roomId:Id<'rooms'>},actor:Aw
    const version=section.latestVersionId?await ctx.db.get(section.latestVersionId):null
    const canEdit=capabilities.includes('content:edit')||capabilities.includes('content:review')
    const live=canEdit&&section.publishedVersionId?await ctx.db.get(section.publishedVersionId):null
-   sections.push({id:section._id,slug:section.slug,category:section.category,order:section.order,published:!!section.publishedVersionId,publishedNumber:live?.sectionId===section._id?live.version:null,latest:canEdit&&version&&version.roomId===a.roomId&&version.sectionId===section._id?{id:version._id,number:version.version,state:version.state,titleFr:version.titleFr,titleEn:version.titleEn,bodyFr:version.bodyFr,bodyEn:version.bodyEn,blocksFr:version.blocksFr??null,blocksEn:version.blocksEn??null,source:version.source,reviewNote:version.reviewNote??null,assignedReviewerMembershipId:version.assignedReviewerMembershipId??null,own:version.authorId===user._id}:null})
+   sections.push({id:section._id,slug:section.slug,category:section.category,order:section.order,published:!!section.publishedVersionId,publishedNumber:live?.sectionId===section._id?live.version:null,latest:canEdit&&version&&version.roomId===a.roomId&&version.sectionId===section._id?{id:version._id,number:version.version,state:version.state,titleFr:version.titleFr,titleEn:version.titleEn,bodyFr:version.bodyFr,bodyEn:version.bodyEn,blocksFr:version.blocksFr??null,blocksEn:version.blocksEn??null,source:version.source,reviewNote:version.reviewNote??null,assignedReviewerMembershipId:version.assignedReviewerMembershipId??null,own:version.authorId===user._id,scheduledAt:version.scheduledAt??null,scheduleStatus:version.scheduleStatus??null}:null})
   }
  }
  const documents=[]
@@ -172,15 +172,40 @@ export const restoreVersion=mutation({args:{roomId:v.id('rooms'),sectionId:v.id(
  const {user}=await admin(ctx,a.roomId,'content:edit')
  return ctx.runMutation(internal.stagingCms.restoreVersion,{...a,operatorId:user._id})
 }})
-export const transition=mutation({args:{roomId:v.id('rooms'),versionId:v.id('sectionVersions'),action:v.union(v.literal('submit'),v.literal('publish'),v.literal('approve'),v.literal('changes'),v.literal('withdraw'),v.literal('assign')),note:v.optional(v.string()),assignedReviewerMembershipId:v.optional(v.union(v.id('stagingAdminMemberships'),v.null()))},handler:async(ctx,a):Promise<{ok:boolean}>=>{
+export const transition=mutation({args:{roomId:v.id('rooms'),versionId:v.id('sectionVersions'),action:v.union(v.literal('submit'),v.literal('publish'),v.literal('approve'),v.literal('changes'),v.literal('withdraw'),v.literal('assign'),v.literal('schedule'),v.literal('cancelSchedule')),scheduledAt:v.optional(v.number()),note:v.optional(v.string()),assignedReviewerMembershipId:v.optional(v.union(v.id('stagingAdminMemberships'),v.null()))},handler:async(ctx,a):Promise<{ok:boolean}>=>{
  const {user}=await admin(ctx,a.roomId,a.action==='submit'||a.action==='withdraw'||a.action==='assign'?'content:edit':'content:review')
  const version=await ctx.db.get(a.versionId)
  if(!version||version.roomId!==a.roomId)throw new Error('Unavailable')
+ if(a.action==='schedule'||a.action==='cancelSchedule'){
+  const section=await ctx.db.get(version.sectionId),room=await ctx.db.get(a.roomId)
+  if(!section||section.roomId!==a.roomId||section.latestVersionId!==version._id||version.state!=='approved'||version.authorId===user._id)throw Error('Unavailable')
+  const now=Date.now()
+  if(a.action==='cancelSchedule'){
+   if(version.scheduleStatus!=='pending'||version.scheduledAt!==a.scheduledAt)throw Error('Schedule changed')
+   await ctx.db.patch(version._id,{scheduleStatus:'cancelled'})
+  }else{
+   const at=a.scheduledAt
+   if(room?.status!=='published'||version.scheduleStatus==='pending'||!version.reviewerId||version.reviewerId===version.authorId||version.reviewedAt===undefined||at===undefined||!Number.isSafeInteger(at)||at<now+60000||at>now+90*86400000)throw Error('Invalid schedule')
+   const reviewer=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',version.reviewerId!).eq('roomId',a.roomId)).unique()
+   if(!hasAdminCapability(reviewer,version.reviewerId,a.roomId,'content:review'))throw Error('Reviewer unavailable')
+   await ctx.db.patch(version._id,{scheduledAt:at,scheduledBy:user._id,scheduledReviewAt:version.reviewedAt,scheduleStatus:'pending'})
+  }
+  await ctx.db.insert('auditLogs',{actorId:user._id,event:'staging.section.'+(a.action==='schedule'?'scheduled':'schedule_cancelled'),resourceId:version._id,at:now})
+  return {ok:true}
+ }
  if((a.action==='submit'||a.action==='assign')&&a.assignedReviewerMembershipId){const candidate=await ctx.db.get(a.assignedReviewerMembershipId);if(!candidate||!hasAdminCapability(candidate,candidate.authUserId,a.roomId,'content:review')||candidate.authUserId===version.authorId)throw Error('Reviewer unavailable');const u=await authComponent.getAnyUserById(ctx,candidate.authUserId).catch(()=>null);if(!u?.emailVerified)throw Error('Reviewer unavailable')}
  if(a.action==='submit')await ctx.runMutation(internal.stagingCms.submit,{versionId:a.versionId,operatorId:user._id,assignedReviewerMembershipId:a.assignedReviewerMembershipId})
  else if(a.action==='assign'){if(a.assignedReviewerMembershipId===undefined)throw Error('Reviewer selection required');await ctx.runMutation(internal.stagingCms.assignReviewer,{versionId:a.versionId,operatorId:user._id,assignedReviewerMembershipId:a.assignedReviewerMembershipId})}
  else if(a.action==='publish')await ctx.runMutation(internal.stagingCms.publish,{versionId:a.versionId,operatorId:user._id})
  else await ctx.runMutation(internal.stagingCms.reviewDecision,{versionId:a.versionId,operatorId:user._id,action:a.action,note:a.note})
+ const next=await ctx.db.get(a.versionId)
+ if(next&&(a.action==='submit'||a.action==='assign')&&next.assignedReviewerMembershipId&&(a.action==='submit'||next.assignedReviewerMembershipId!==version.assignedReviewerMembershipId)){
+  const recipient=await ctx.db.get(next.assignedReviewerMembershipId)
+  if(recipient&&hasAdminCapability(recipient,recipient.authUserId,a.roomId,'content:review'))await notifyEditor(ctx,next,recipient.authUserId,'review')
+ }else if(next&&(a.action==='approve'||a.action==='changes'||a.action==='publish')){
+  const recipient=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',next.authorId).eq('roomId',a.roomId)).unique()
+  if(hasAdminCapability(recipient,next.authorId,a.roomId,'content:edit'))await notifyEditor(ctx,next,next.authorId,a.action==='approve'?'approved':a.action==='publish'?'published':'changes')
+ }
  return {ok:true}
 }})
 export const archive=mutation({args:{roomId:v.id('rooms'),sectionId:v.id('sections')},handler:async(ctx,a):Promise<{ok:boolean}>=>{
@@ -277,4 +302,86 @@ export const purgeRecovery=internalMutation({args:{},handler:async(ctx)=>{
  const rows=await ctx.db.query('editorialRecovery').withIndex('by_expiry',q=>q.lte('expiresAt',Date.now())).take(100)
  for(const row of rows)await ctx.db.delete(row._id)
  return rows.length
+}})
+
+type EditorialNotice=Doc<'editorialNotifications'>
+async function notifyEditor(ctx:MutationCtx,version:Doc<'sectionVersions'>,recipientId:string,kind:EditorialNotice['kind']){
+ const prior=await ctx.db.query('editorialNotifications').withIndex('by_version_recipient_kind',q=>q.eq('versionId',version._id).eq('recipientId',recipientId).eq('kind',kind)).unique()
+ const createdAt=Math.max(Date.now(),(prior?.createdAt??0)+1),fields={roomId:version.roomId,sectionId:version.sectionId,versionId:version._id,recipientId,kind,createdAt,expiresAt:createdAt+30*86400000}
+ if(prior)await ctx.db.patch(prior._id,{...fields,readAt:undefined});else await ctx.db.insert('editorialNotifications',fields)
+}
+async function editorialNoticeActor(ctx:QueryCtx|MutationCtx,roomId:Id<'rooms'>){
+ const actor=await admin(ctx,roomId)
+ if(!actor.membership.capabilities.some(c=>c==='content:edit'||c==='content:review'))throw Error('Unauthorized')
+ const room=await ctx.db.get(roomId)
+ if(!room||room.status==='archived')throw Error('Unavailable')
+ return actor
+}
+async function activeNotice(ctx:QueryCtx|MutationCtx,n:EditorialNotice,actor:Awaited<ReturnType<typeof admin>>,roomId:Id<'rooms'>){
+ if(n.recipientId!==actor.user._id||n.roomId!==roomId||n.expiresAt<=Date.now())return null
+ const section=await ctx.db.get(n.sectionId),version=await ctx.db.get(n.versionId)
+ if(!section||!version||section.roomId!==roomId||version.roomId!==roomId||version.sectionId!==section._id||section.latestVersionId!==version._id||version.state!==n.kind)return null
+ if(n.kind==='review'){
+  if(!actor.membership.capabilities.includes('content:review')||version.assignedReviewerMembershipId!==actor.membership._id||version.authorId===actor.user._id)return null
+ }else if(!actor.membership.capabilities.includes('content:edit')||version.authorId!==actor.user._id)return null
+ return version
+}
+export const editorialNotices=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>{
+ const actor=await editorialNoticeActor(ctx,a.roomId)
+ const rows=await ctx.db.query('editorialNotifications').withIndex('by_recipient_room_date',q=>q.eq('recipientId',actor.user._id).eq('roomId',a.roomId)).order('desc').take(51)
+ const items=[]
+ for(const n of rows.slice(0,50)){
+  const version=await activeNotice(ctx,n,actor,a.roomId);if(!version)continue
+  items.push({id:n._id,sectionId:n.sectionId,versionId:n.versionId,kind:n.kind,title:version.titleFr,number:version.version,createdAt:n.createdAt,read:n.readAt!==undefined})
+ }
+ return {items,limited:rows.length>50}
+}})
+export const readEditorialNotice=mutation({args:{roomId:v.id('rooms'),noticeId:v.id('editorialNotifications'),createdAt:v.number()},handler:async(ctx,a)=>{
+ const actor=await editorialNoticeActor(ctx,a.roomId),notice=await ctx.db.get(a.noticeId)
+ if(!notice||notice.createdAt!==a.createdAt||!await activeNotice(ctx,notice,actor,a.roomId))throw Error('Unavailable')
+ if(notice.readAt===undefined)await ctx.db.patch(notice._id,{readAt:Date.now()})
+ return {ok:true}
+}})
+export const purgeEditorialNotices=internalMutation({args:{},handler:async(ctx)=>{
+ const rows=await ctx.db.query('editorialNotifications').withIndex('by_expiry',q=>q.lte('expiresAt',Date.now())).take(100)
+ for(const row of rows)await ctx.db.delete(row._id)
+ return rows.length
+}})
+
+/** A schedule is a delegation authorized by MFA when created, not a permanent user session.
+ * Revalidate current memberships, approval and room at execution; do not act on obsolete versions. */
+export const runScheduledPublications=internalMutation({args:{},returns:v.number(),handler:async(ctx)=>{
+ if(!enabled())return 0
+ const now=Date.now()
+ const due=await ctx.db.query('sectionVersions').withIndex('by_schedule_status_at',q=>q.eq('scheduleStatus','pending').lte('scheduledAt',now)).take(10)
+ for(const version of due){
+  try{await ctx.runMutation(internal.admin.publishScheduledVersion,{versionId:version._id})}catch{
+   await ctx.db.patch(version._id,{scheduleStatus:'blocked'})
+   await ctx.db.insert('auditLogs',{actorId:'editorial-scheduler',event:'staging.section.schedule_blocked',resourceId:version._id,at:now})
+  }
+ }
+ return due.length
+}})
+export const publishScheduledVersion=internalMutation({args:{versionId:v.id('sectionVersions')},returns:v.boolean(),handler:async(ctx,a):Promise<boolean>=>{
+  if(!enabled())return false
+  const version=await ctx.db.get(a.versionId),now=Date.now()
+  if(!version||version.scheduleStatus!=='pending'||version.scheduledAt===undefined||version.scheduledAt>now)return false
+  const room=await ctx.db.get(version.roomId),section=await ctx.db.get(version.sectionId)
+  const actorId=version.scheduledBy,reviewerId=version.reviewerId
+  const publisher=actorId?await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',actorId).eq('roomId',version.roomId)).unique():null
+  const reviewer=reviewerId?await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',reviewerId).eq('roomId',version.roomId)).unique():null
+  const eligible=!!actorId&&!!reviewerId&&actorId!==version.authorId&&reviewerId!==version.authorId&&version.state==='approved'&&version.reviewedAt!==undefined&&version.reviewedAt===version.scheduledReviewAt&&version.scheduledAt!==undefined&&room?.status==='published'&&section?.roomId===version.roomId&&section.latestVersionId===version._id&&hasAdminCapability(publisher,actorId,version.roomId,'content:review')&&hasAdminCapability(reviewer,reviewerId,version.roomId,'content:review')
+  const publisherUser=eligible&&actorId?await authComponent.getAnyUserById(ctx,actorId):null
+  const reviewerUser=eligible&&reviewerId?await authComponent.getAnyUserById(ctx,reviewerId):null
+  // Fail closed on missing user, revoked capability or stale approval.
+  if(!eligible||!actorId||!publisherUser?.emailVerified||!reviewerUser?.emailVerified){
+   await ctx.db.patch(version._id,{scheduleStatus:'blocked'})
+   await ctx.db.insert('auditLogs',{actorId:'editorial-scheduler',event:'staging.section.schedule_blocked',resourceId:version._id,at:now})
+   return false
+  }
+  await ctx.runMutation(internal.stagingCms.publish,{versionId:version._id,operatorId:actorId})
+  const next=await ctx.db.get(version._id)
+  const author=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',version.authorId).eq('roomId',version.roomId)).unique()
+  if(next&&hasAdminCapability(author,version.authorId,version.roomId,'content:edit'))await notifyEditor(ctx,next,version.authorId,'published')
+ return true
 }})
