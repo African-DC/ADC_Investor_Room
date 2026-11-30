@@ -29,3 +29,10 @@ export function moveSection(blocks:Block[],id:string,direction:-1|1):Block[]{
  const prior=blocks[previous];if(!prior||prior.type!=='heading'||prior.level!==start.level)return blocks
  return [...blocks.slice(0,previous),...blocks.slice(index,end),...blocks.slice(previous,index),...blocks.slice(end)]
 }
+
+/** Move one block to its final zero-based position. Invalid/stale operations are no-ops. */
+export function moveBlock(blocks:Block[],id:string,to:number):Block[]{
+ const from=blocks.findIndex(b=>b.id===id)
+ if(from<0||!Number.isInteger(to)||to<0||to>=blocks.length||from===to)return blocks
+ const next=[...blocks],item=next.splice(from,1)[0];next.splice(to,0,item);return next
+}

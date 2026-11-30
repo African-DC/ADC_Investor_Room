@@ -57,7 +57,7 @@ export function PageEditor({roomId,sections,documents:serverDocuments,canEdit,ca
  },[current,section?.latest?.id,dirty,sorted])
  useEffect(()=>{if(!dirty)return;const warn=(e:BeforeUnloadEvent)=>{e.preventDefault();e.returnValue=''};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn)},[dirty])
  useEffect(()=>{if(current==='new'&&!dirty&&!saving){const created=sorted.find(s=>s.slug===meta.slug);if(created)setCurrent(created.id)}},[current,dirty,saving,sorted,meta.slug])
- const blocks=lang==='fr'?fr:en,setBlocks=(b:Block[])=>changeContent({...historyRef.current.present,[lang]:b})
+ const blocks=lang==='fr'?fr:en,setBlocks=(b:Block[])=>{if(docTarget?.lang===lang&&!b.some(x=>x.id===docTarget.id&&x.type==='document'))setDocTarget(null);if(noticeBlock&&!b.some(x=>x.id===noticeBlock)){setNoticeBlock(null);setDocNotice('')}changeContent({...historyRef.current.present,[lang]:b})}
  const duplicate=current==='new'&&sorted.some(s=>s.slug===meta.slug)
  const invalidBlocks=useMemo(()=>{try{parseBlocks(JSON.stringify(fr));parseBlocks(JSON.stringify(en));return [...fr,...en].some(b=>b.type==='document'&&!b.documentId)}catch{return true}},[fr,en])
  const bodyFor=(items:Block[],language:'fr'|'en')=>blocksToText(items).trim()||(items.some(b=>b.type==='document'&&b.documentId)?(language==='fr'?'Documents joints':'Attached documents'):'')
