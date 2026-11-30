@@ -33,36 +33,81 @@ async function versionFor(ctx:QueryCtx|MutationCtx,documentId:Id<'documents'>,ro
  return document?versionForDocument(ctx,document,roomId):null
 }
 const documentItem=v.object({id:v.id('documents'),titleFr:v.string(),titleEn:v.string(),category:v.string(),version:v.number(),sizeBytes:v.number(),download:v.boolean()})
-export const list=query({args:{roomId:v.id('rooms')},returns:v.array(documentItem),handler:async(ctx,a)=>{
- const scope=await access(ctx,a.roomId)
- if(!scope)return []
- // Scoped readers should not scan the entire room or hit the room-wide listing cap.
- const live=scope.grants.filter(g=>g.capability==='document:read'&&g.revokedAt===undefined&&(g.startsAt===undefined||g.startsAt<=scope.now)&&(g.expiresAt===undefined||g.expiresAt>scope.now))
- if(live.some(g=>g.effect==='deny'&&!g.resourceId))return []
- let rows:Doc<'documents'>[]
- if(live.some(g=>g.effect==='allow'&&!g.resourceId)){
-  rows=await ctx.db.query('documents').withIndex('by_room_status',q=>q.eq('roomId',a.roomId).eq('status','published')).take(101)
-  if(rows.length>100)throw Error('Pagination required')
- }else{
-  const ids=new Set<Id<'documents'>>()
-  for(const g of live){
-   if(g.effect!=='allow'||!g.resourceId)continue
-   const id=ctx.db.normalizeId('documents',g.resourceId)
-   if(id&&permits(scope.user._id,scope.room,scope.grants,scope.now,'document:read',id,scope.nda))ids.add(id)
-  }
-  // grantsFor already bounds the number of grants; no unbounded scan or client-supplied IDs.
-  const candidates=await Promise.all([...ids].map(id=>ctx.db.get(id)))
-  rows=candidates.filter((row):row is Doc<'documents'>=>!!row&&row.roomId===a.roomId&&row.status==='published')
-  rows.sort((x,y)=>x._creationTime-y._creationTime||x._id.localeCompare(y._id))
+type DocumentScope=NonNullable<Awaited<ReturnType<typeof access>>>
+function liveReadGrants(scope:DocumentScope){
+ return scope.grants.filter(g=>g.capability==='document:read'&&g.revokedAt===undefined&&(g.startsAt===undefined||g.startsAt<=scope.now)&&(g.expiresAt===undefined||g.expiresAt>scope.now))
+}
+async function scopedRows(ctx:QueryCtx,scope:DocumentScope,roomId:Id<'rooms'>){
+ const ids=new Set<Id<'documents'>>()
+ for(const g of liveReadGrants(scope)){
+  if(g.effect!=='allow'||!g.resourceId)continue
+  const id=ctx.db.normalizeId('documents',g.resourceId)
+  if(id&&permits(scope.user._id,scope.room,scope.grants,scope.now,'document:read',id,scope.nda))ids.add(id)
  }
+ const candidates=await Promise.all([...ids].map(id=>ctx.db.get(id)))
+ return candidates.filter((row):row is Doc<'documents'>=>!!row&&row.roomId===roomId&&row.status==='published').sort((x,y)=>x._creationTime-y._creationTime||x._id.localeCompare(y._id))
+}
+async function projectDocuments(ctx:QueryCtx,scope:DocumentScope,rows:Doc<'documents'>[]){
  const items=[]
  for(const d of rows){
   if(!permits(scope.user._id,scope.room,scope.grants,scope.now,'document:read',d._id,scope.nda))continue
-  const result=await versionForDocument(ctx,d,a.roomId);if(!result?.version.storageId)continue
+  const result=await versionForDocument(ctx,d,scope.room._id);if(!result?.version.storageId)continue
   items.push({id:d._id,titleFr:d.titleFr,titleEn:d.titleEn,category:d.category,version:result.version.version,sizeBytes:result.version.sizeBytes,download:permits(scope.user._id,scope.room,scope.grants,scope.now,'document:download',d._id,scope.nda)})
  }
  return items
+}
+export const list=query({args:{roomId:v.id('rooms')},returns:v.array(documentItem),handler:async(ctx,a)=>{
+ const scope=await access(ctx,a.roomId)
+ if(!scope)return []
+ const live=liveReadGrants(scope)
+ if(live.some(g=>g.effect==='deny'&&!g.resourceId))return []
+ if(live.some(g=>g.effect==='allow'&&!g.resourceId)){
+  const rows=await ctx.db.query('documents').withIndex('by_room_status',q=>q.eq('roomId',a.roomId).eq('status','published')).take(101)
+  if(rows.length>100)throw Error('Pagination required')
+  return await projectDocuments(ctx,scope,rows)
+ }
+ return await projectDocuments(ctx,scope,await scopedRows(ctx,scope,a.roomId))
 }})
+// Each page rechecks identity, room, NDA and current grants. Empty pages can have a continuation.
+const LIBRARY_PAGE_SIZE=25
+export const listPage=query({
+ args:{roomId:v.id('rooms'),cursor:v.union(v.null(),v.string())},
+ returns:v.object({items:v.array(documentItem),cursor:v.union(v.null(),v.string()),done:v.boolean()}),
+ handler:async(ctx,a)=>{
+  const empty={items:[],cursor:null,done:true}
+  const scope=await access(ctx,a.roomId)
+  if(!scope)return empty
+  const live=liveReadGrants(scope)
+  if(live.some(g=>g.effect==='deny'&&!g.resourceId))return empty
+  if(!live.some(g=>g.effect==='allow'&&!g.resourceId)){
+   // Scoped access is already bounded by grantsFor. A continuation from a prior
+   // room-wide grant must never silently restart or broaden the listing.
+   if(a.cursor!==null)return empty
+   return {items:await projectDocuments(ctx,scope,await scopedRows(ctx,scope,a.roomId)),cursor:null,done:true}
+  }
+  if(a.cursor!==null&&(!a.cursor||a.cursor.length>8192))throw Error('Invalid cursor')
+  const page=await ctx.db.query('documents').withIndex('by_room_status',q=>q.eq('roomId',a.roomId).eq('status','published')).paginate({cursor:a.cursor,numItems:LIBRARY_PAGE_SIZE})
+  return {items:await projectDocuments(ctx,scope,page.page),cursor:page.isDone?null:page.continueCursor,done:page.isDone}
+ }
+})
+// Resolve embedded references independently of the current library page; never return storage metadata.
+export const resolveItems=query({
+ args:{roomId:v.id('rooms'),documentIds:v.array(v.string())},
+ returns:v.array(documentItem),
+ handler:async(ctx,a)=>{
+  const scope=await access(ctx,a.roomId)
+  if(!scope)return []
+  if(a.documentIds.length>100||a.documentIds.some(id=>id.length>128))throw Error('Too many document references')
+  const ids=new Set<Id<'documents'>>()
+  for(const value of a.documentIds){
+   const id=ctx.db.normalizeId('documents',value)
+   if(id&&permits(scope.user._id,scope.room,scope.grants,scope.now,'document:read',id,scope.nda))ids.add(id)
+  }
+  const candidates=await Promise.all([...ids].map(id=>ctx.db.get(id)))
+  const rows=candidates.filter((row):row is Doc<'documents'>=>!!row&&row.roomId===a.roomId&&row.status==='published')
+  return await projectDocuments(ctx,scope,rows)
+ }
+})
 // The app server obtains a single-use delivery ticket, not a storage URL.
 export const authorizeDelivery=mutation({args:{roomId:v.id('rooms'),documentId:v.id('documents'),download:v.boolean(),deliverySecret:v.string(),ticket:v.optional(v.string())},handler:async(ctx,a)=>{
  const secret=process.env.ADC_DOCUMENT_DELIVERY_SECRET
