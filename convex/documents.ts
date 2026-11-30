@@ -121,7 +121,7 @@ export const adminArchive=mutation({args:{roomId:v.id('rooms'),documentId:v.id('
  await ctx.db.insert('auditLogs',{actorId:user._id,event:'document.archived',resourceId:d._id,at:Date.now()});return {ok:true}
 }})
 
-export const consumeDelivery=internalMutation({args:{ticket:v.string()},handler:async(ctx,a)=>{
+export const consumeDelivery=internalMutation({args:{ticket:v.string()},returns:v.union(v.null(),v.object({storageId:v.id('_storage'),sizeBytes:v.number(),sha256:v.string()})),handler:async(ctx,a)=>{
  if(!enabled())return null
  const ticket=await ctx.db.query('documentDeliveryTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique()
  if(!ticket)return null
@@ -133,7 +133,7 @@ export const consumeDelivery=internalMutation({args:{ticket:v.string()},handler:
  const result=await versionFor(ctx,ticket.documentId,ticket.roomId)
  if(!result?.version.storageId||result.version._id!==ticket.versionId)return null
  const meta=await ctx.db.system.get(result.version.storageId)
- if(!meta||meta.size!==result.version.sizeBytes||meta.sha256!==result.version.sha256||meta.contentType!=='application/pdf')return null
+ if(!meta||meta.size!==result.version.sizeBytes||!storageShaMatches(meta.sha256,result.version.sha256)||meta.contentType!=='application/pdf')return null
  return {storageId:result.version.storageId,sizeBytes:result.version.sizeBytes,sha256:result.version.sha256}
 }})
 export const purgeTickets=internalMutation({args:{},handler:async ctx=>{
