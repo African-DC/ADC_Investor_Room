@@ -76,7 +76,8 @@ export async function readDashboard(ctx:QueryCtx,a:{roomId:Id<'rooms'>},actor:Aw
   for(const section of rows){
    const version=section.latestVersionId?await ctx.db.get(section.latestVersionId):null
    const canEdit=capabilities.includes('content:edit')||capabilities.includes('content:review')
-   sections.push({id:section._id,slug:section.slug,category:section.category,order:section.order,published:!!section.publishedVersionId,latest:canEdit&&version&&version.roomId===a.roomId&&version.sectionId===section._id?{id:version._id,number:version.version,state:version.state,titleFr:version.titleFr,titleEn:version.titleEn,bodyFr:version.bodyFr,bodyEn:version.bodyEn,blocksFr:version.blocksFr??null,blocksEn:version.blocksEn??null,source:version.source,own:version.authorId===user._id}:null})
+   const live=canEdit&&section.publishedVersionId?await ctx.db.get(section.publishedVersionId):null
+   sections.push({id:section._id,slug:section.slug,category:section.category,order:section.order,published:!!section.publishedVersionId,publishedNumber:live?.sectionId===section._id?live.version:null,latest:canEdit&&version&&version.roomId===a.roomId&&version.sectionId===section._id?{id:version._id,number:version.version,state:version.state,titleFr:version.titleFr,titleEn:version.titleEn,bodyFr:version.bodyFr,bodyEn:version.bodyEn,blocksFr:version.blocksFr??null,blocksEn:version.blocksEn??null,source:version.source,reviewNote:version.reviewNote??null,own:version.authorId===user._id}:null})
   }
  }
  const documents=[]
@@ -106,16 +107,17 @@ export const revoke=mutation({args:{roomId:v.id('rooms'),grantId:v.id('accessGra
  if(!grant||grant.roomId!==a.roomId)throw new Error('Unavailable')
  await ctx.runMutation(internal.stagingCms.revoke,{grantId:a.grantId,operatorId:user._id});return {ok:true}
 }})
-export const draft=mutation({args:{roomId:v.id('rooms'),slug:v.string(),category:v.string(),order:v.number(),titleFr:v.string(),titleEn:v.string(),bodyFr:v.string(),bodyEn:v.string(),blocksFr:v.optional(v.string()),blocksEn:v.optional(v.string()),source:v.string()},handler:async(ctx,a):Promise<Id<'sectionVersions'>>=>{
+export const draft=mutation({args:{roomId:v.id('rooms'),slug:v.string(),category:v.string(),order:v.number(),titleFr:v.string(),titleEn:v.string(),bodyFr:v.string(),bodyEn:v.string(),blocksFr:v.optional(v.string()),blocksEn:v.optional(v.string()),source:v.string(),expectedVersionId:v.optional(v.union(v.id('sectionVersions'),v.null()))},handler:async(ctx,a):Promise<Id<'sectionVersions'>>=>{
  const {user}=await admin(ctx,a.roomId,'content:edit')
  return await ctx.runMutation(internal.stagingCms.draft,{...a,operatorId:user._id})
 }})
-export const transition=mutation({args:{roomId:v.id('rooms'),versionId:v.id('sectionVersions'),action:v.union(v.literal('submit'),v.literal('publish'))},handler:async(ctx,a):Promise<{ok:boolean}>=>{
- const {user}=await admin(ctx,a.roomId,a.action==='submit'?'content:edit':'content:review')
+export const transition=mutation({args:{roomId:v.id('rooms'),versionId:v.id('sectionVersions'),action:v.union(v.literal('submit'),v.literal('publish'),v.literal('approve'),v.literal('changes'),v.literal('withdraw')),note:v.optional(v.string())},handler:async(ctx,a):Promise<{ok:boolean}>=>{
+ const {user}=await admin(ctx,a.roomId,a.action==='submit'||a.action==='withdraw'?'content:edit':'content:review')
  const version=await ctx.db.get(a.versionId)
  if(!version||version.roomId!==a.roomId)throw new Error('Unavailable')
  if(a.action==='submit')await ctx.runMutation(internal.stagingCms.submit,{versionId:a.versionId,operatorId:user._id})
- else await ctx.runMutation(internal.stagingCms.publish,{versionId:a.versionId,operatorId:user._id})
+ else if(a.action==='publish')await ctx.runMutation(internal.stagingCms.publish,{versionId:a.versionId,operatorId:user._id})
+ else await ctx.runMutation(internal.stagingCms.reviewDecision,{versionId:a.versionId,operatorId:user._id,action:a.action,note:a.note})
  return {ok:true}
 }})
 export const archive=mutation({args:{roomId:v.id('rooms'),sectionId:v.id('sections')},handler:async(ctx,a):Promise<{ok:boolean}>=>{

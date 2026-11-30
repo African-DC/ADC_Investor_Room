@@ -39,7 +39,7 @@ export const revoke=internalMutation({args:{grantId:v.id('accessGrants'),operato
  if(grant.revokedAt!==undefined)return
  await ctx.db.patch(grant._id,{revokedAt:Date.now()});await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.grant.revoked',resourceId:grant._id,at:Date.now()})
 }})
-export const draft=internalMutation({args:{roomId:v.id('rooms'),slug:v.string(),category:v.string(),order:v.number(),titleFr:v.string(),titleEn:v.string(),bodyFr:v.string(),bodyEn:v.string(),blocksFr:v.optional(v.string()),blocksEn:v.optional(v.string()),source:v.string(),operatorId:v.string()},handler:async(ctx,a)=>{
+export const draft=internalMutation({args:{roomId:v.id('rooms'),slug:v.string(),category:v.string(),order:v.number(),titleFr:v.string(),titleEn:v.string(),bodyFr:v.string(),bodyEn:v.string(),blocksFr:v.optional(v.string()),blocksEn:v.optional(v.string()),source:v.string(),expectedVersionId:v.optional(v.union(v.id('sectionVersions'),v.null())),operatorId:v.string()},handler:async(ctx,a)=>{
  staging();const actor=text(a.operatorId,200),slug=text(a.slug,80)
  const bf=parseBlocks(a.blocksFr),be=parseBlocks(a.blocksEn)
  if(!/^[a-z0-9-]+$/.test(slug)||!categories.includes(a.category)||!Number.isSafeInteger(a.order)||!await ctx.db.get(a.roomId))throw new Error('Invalid section')
@@ -48,7 +48,10 @@ export const draft=internalMutation({args:{roomId:v.id('rooms'),slug:v.string(),
  if(!section){const id=await ctx.db.insert('sections',{roomId:a.roomId,slug,category:a.category,order:a.order});section=await ctx.db.get(id)}
  if(!section||section.category!==a.category||section.order!==a.order)throw new Error('Section metadata cannot change through draft')
  const latest=section.latestVersionId?await ctx.db.get(section.latestVersionId):null
+ if(a.expectedVersionId!==undefined&&(latest?._id??null)!==a.expectedVersionId)throw Error('Version conflict')
+ if(latest?.state==='review'||latest?.state==='approved')throw Error('Withdraw review before editing')
  const id=await ctx.db.insert('sectionVersions',{sectionId:section._id,roomId:a.roomId,version:(latest?.version??0)+1,titleFr:text(a.titleFr,180),titleEn:text(a.titleEn,180),bodyFr:text(bf?blocksToText(bf)||a.bodyFr:a.bodyFr,40000),bodyEn:text(be?blocksToText(be)||a.bodyEn:a.bodyEn,40000),blocksFr:bf?JSON.stringify(bf):undefined,blocksEn:be?JSON.stringify(be):undefined,source:text(a.source,2000),authorId:actor,state:'draft',createdAt:Date.now()})
+ if(latest&&latest._id!==section.publishedVersionId&&latest.state!=='archived')await ctx.db.patch(latest._id,{state:'archived'})
  await ctx.db.patch(section._id,{latestVersionId:id})
  await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.section.drafted',resourceId:id,at:Date.now()});return id
 }})
@@ -58,14 +61,30 @@ export const submit=internalMutation({args:{versionId:v.id('sectionVersions'),op
  const section=await ctx.db.get(version.sectionId);if(section?.latestVersionId!==version._id)throw new Error('Not current draft')
  await ctx.db.patch(version._id,{state:'review'});await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.section.submitted',resourceId:version._id,at:Date.now()})
 }})
+export const reviewDecision=internalMutation({args:{versionId:v.id('sectionVersions'),operatorId:v.string(),action:v.union(v.literal('approve'),v.literal('changes'),v.literal('withdraw')),note:v.optional(v.string())},handler:async(ctx,a)=>{
+ staging();const actor=text(a.operatorId,200),version=await ctx.db.get(a.versionId)
+ if(!version)throw Error('Invalid transition')
+ const section=await ctx.db.get(version.sectionId)
+ if(!section||section.roomId!==version.roomId||section.latestVersionId!==version._id)throw Error('Invalid version')
+ const now=Date.now()
+ if(a.action==='withdraw'){
+  if(version.authorId!==actor||!['review','approved'].includes(version.state))throw Error('Invalid transition')
+  await ctx.db.patch(version._id,{state:'draft',reviewerId:undefined,reviewedAt:undefined,reviewNote:undefined})
+ }else{
+  if(version.state!=='review'||version.authorId===actor)throw Error('Separate reviewer required')
+  const note=a.action==='changes'?text(a.note??'',2000):undefined
+  await ctx.db.patch(version._id,{state:a.action==='approve'?'approved':'changes',reviewerId:actor,reviewedAt:now,reviewNote:note})
+ }
+ await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.section.'+a.action,resourceId:version._id,at:now})
+}})
 export const publish=internalMutation({args:{versionId:v.id('sectionVersions'),operatorId:v.string()},handler:async(ctx,a)=>{
  staging();const actor=text(a.operatorId,200),version=await ctx.db.get(a.versionId)
- if(!version||version.state!=='review'||version.authorId===actor)throw new Error('Separate reviewer required')
+ if(!version||version.state!=='approved'||version.authorId===actor||!version.reviewerId||version.reviewerId===version.authorId)throw new Error('Separate reviewer required')
  const section=await ctx.db.get(version.sectionId)
  if(!section||section.roomId!==version.roomId||section.latestVersionId!==version._id)throw new Error('Invalid version')
  const now=Date.now()
  if(section.publishedVersionId){const prior=await ctx.db.get(section.publishedVersionId);if(prior&&prior.sectionId===section._id)await ctx.db.patch(prior._id,{state:'archived'})}
- await ctx.db.patch(version._id,{state:'published',reviewerId:actor,publishedAt:now})
+ await ctx.db.patch(version._id,{state:'published',publishedAt:now})
  await ctx.db.patch(section._id,{publishedVersionId:version._id})
  await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.section.published',resourceId:version._id,at:now})
 }})

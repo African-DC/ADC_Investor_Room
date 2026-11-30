@@ -82,8 +82,10 @@ function EditorialFixture(){
    setSections(old=>{const existing=old.find(s=>s.slug===c.slug),number=(existing?.latest?.number??0)+1;const next:EditorSection={id:existing?.id??'section-'+c.slug,slug:c.slug,category:c.category,order:c.order,published:existing?.published??false,latest:{id:c.slug+'-v'+number,number,state:'draft',titleFr:c.titleFr,titleEn:c.titleEn,bodyFr:c.bodyFr,bodyEn:c.bodyEn,blocksFr:c.blocksFr,blocksEn:c.blocksEn,source:c.source,own:true}};return [...old.filter(s=>s.id!==next.id),next]})
   }else if(c.kind==='transition'){
    const target=sections.find(s=>s.latest?.id===c.versionId)
-   if(!target?.latest||(c.action==='submit'?(reviewer||target.latest.state!=='draft'):(!reviewer||target.latest.state!=='review')))return
-   setSections(old=>old.map(s=>s.id===target.id&&s.latest?{...s,published:c.action==='publish'||s.published,latest:{...s.latest,state:c.action==='publish'?'published':'review'}}:s))
+   if(!target?.latest)return
+   const state=target.latest.state
+   if(c.action==='submit'?(reviewer||state!=='draft'):c.action==='withdraw'?(reviewer||!['review','approved'].includes(state)):c.action==='publish'?(!reviewer||state!=='approved'):(!reviewer||state!=='review'))return
+   setSections(old=>old.map(s=>s.id===target.id&&s.latest?{...s,published:c.action==='publish'||s.published,latest:{...s.latest,state:c.action==='publish'?'published':c.action==='approve'?'approved':c.action==='changes'?'changes':c.action==='withdraw'?'draft':'review',reviewNote:c.note??null}}:s))
   }else if(c.kind==='archive'&&reviewer){
    setSections(old=>old.map(s=>s.id===c.sectionId&&s.latest?{...s,published:false,latest:{...s.latest,state:'archived'}}:s))
   }else return
