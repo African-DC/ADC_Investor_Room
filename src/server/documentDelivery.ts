@@ -21,6 +21,7 @@ export async function deliverDocument(request:Request){
   const result=await fetch(target,{method:'POST',headers:{Authorization:'Bearer '+secret,'x-adc-ticket':ticket},redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000)})
   const bytes=await readPdfBytes(result,file.sizeBytes)
   if(createHash('sha256').update(bytes).digest('hex')!==file.sha256)return denied()
+  if(review&&!await bridge.fetchAuthMutation(api.documents.completeReviewDelivery,{ticket,deliverySecret:secret,sha256:file.sha256}))return denied()
   // Verify the complete file before releasing any bytes, then stream to bypass Vercel's buffered response ceiling.
   const chunkSize=256*1024;let offset=0
   const body=new ReadableStream<Uint8Array>({pull(controller){if(offset>=bytes.length){controller.close();return}const end=Math.min(offset+chunkSize,bytes.length);controller.enqueue(bytes.subarray(offset,end));offset=end}})

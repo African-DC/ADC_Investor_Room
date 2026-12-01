@@ -13,6 +13,7 @@ import { storageShaMatches } from './lib/hash'
 import { hasAdminCapability } from './lib/adminPolicy'
 import { enqueue,emailOf } from './outbox'
 const maxSize=MAX_UPLOAD
+const REVIEW_RECEIPT_MS=15*60*1000
 function enabled(){return process.env.ADC_CONVEX_PORTAL_ENABLED==='true'&&process.env.ADC_CONVEX_DOCUMENTS_ENABLED==='true'}
 function staging(){if(process.env.ADC_STAGING_CMS!=='true')throw Error('Staging disabled')}
 function validateText(s:string,max:number){const x=s.trim();if(!x||x.length>max)throw Error('Invalid value');return x}
@@ -377,10 +378,12 @@ export const adminArchive=mutation({args:{roomId:v.id('rooms'),documentId:v.id('
 export const consumeDelivery=internalMutation({args:{ticket:v.string()},returns:v.union(v.null(),v.object({storageId:v.id('_storage'),sizeBytes:v.number(),sha256:v.string()})),handler:async(ctx,a)=>{
  if(!enabled())return null
  const ticket=await ctx.db.query('documentDeliveryTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique()
- if(!ticket)return null
- await ctx.db.delete(ticket._id)
+ if(!ticket||ticket.reviewConsumedAt!==undefined)return null
+ if(ticket.reviewSessionId===undefined||ticket.expiresAt<=Date.now())await ctx.db.delete(ticket._id)
  if(ticket.expiresAt<=Date.now())return null
  if(ticket.reviewSessionId!==undefined){
+  // Keep the spent ticket briefly for server-side integrity confirmation; never serve it again.
+  await ctx.db.patch(ticket._id,{reviewConsumedAt:Date.now()})
   if(!reviewEnabled()||ticket.download)return null
   const membership=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',ticket.authUserId).eq('roomId',ticket.roomId)).unique()
   if(!hasAdminCapability(membership,ticket.authUserId,ticket.roomId,'content:review'))return null
@@ -400,6 +403,26 @@ export const consumeDelivery=internalMutation({args:{ticket:v.string()},returns:
  if(!meta||meta.size!==result.version.sizeBytes||!storageShaMatches(meta.sha256,result.version.sha256)||meta.contentType!=='application/pdf')return null
  return {storageId:result.version.storageId,sizeBytes:result.version.sizeBytes,sha256:result.version.sha256}
 }})
+/** App-server only: confirms the exact bytes passed SHA-256 verification before responding. */
+export const completeReviewDelivery=mutation({
+ args:{ticket:v.string(),deliverySecret:v.string(),sha256:v.string()},
+ returns:v.boolean(),
+ handler:async(ctx,a)=>{
+  const secret=process.env.ADC_DOCUMENT_DELIVERY_SECRET
+  if(!reviewEnabled()||!secret||secret.length<32||a.deliverySecret!==secret||!/^[a-f0-9]{64}$/.test(a.ticket))return false
+  const ticket=await ctx.db.query('documentDeliveryTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique()
+  const now=Date.now()
+  if(!ticket||!ticket.reviewSessionId||ticket.download||ticket.reviewConsumedAt===undefined||ticket.reviewCompletedAt!==undefined||ticket.expiresAt<=now)return false
+  const {user}=await admin(ctx,ticket.roomId,'content:review')
+  const identity=await ctx.auth.getUserIdentity()
+  if(user._id!==ticket.authUserId||identity?.sessionId!==ticket.reviewSessionId)return false
+  const version=await draftVersionFor(ctx,ticket.roomId,ticket.documentId)
+  if(!version||version._id!==ticket.versionId||version.sha256!==a.sha256)return false
+  await ctx.db.patch(ticket._id,{reviewCompletedAt:now,expiresAt:now+REVIEW_RECEIPT_MS})
+  await ctx.db.insert('auditLogs',{actorId:user._id,event:'document.review_delivery_verified',resourceId:version._id,at:now})
+  return true
+ }
+})
 export const purgeTickets=internalMutation({args:{},handler:async ctx=>{
  const expired=await ctx.db.query('documentDeliveryTickets').withIndex('by_expiry',q=>q.lt('expiresAt',Date.now())).take(200)
  for(const t of expired)await ctx.db.delete(t._id)
@@ -407,14 +430,24 @@ export const purgeTickets=internalMutation({args:{},handler:async ctx=>{
 }})
 
 /** Recette-only manual review in place of an antivirus. A reviewer other than the uploader attests the exact SHA-256 they opened. */
-export const attestManualReview=mutation({args:{roomId:v.id('rooms'),documentId:v.id('documents'),sha256:v.string(),verdict:v.union(v.literal('clean'),v.literal('rejected'))},handler:async(ctx,a)=>{
+export const attestManualReview=mutation({args:{roomId:v.id('rooms'),documentId:v.id('documents'),sha256:v.string(),verdict:v.union(v.literal('clean'),v.literal('rejected'))},returns:v.object({ok:v.boolean()}),handler:async(ctx,a)=>{
  if(process.env.ADC_MANUAL_SCAN_ALLOWED!=='true')throw new Error('Manual review disabled')
  const {user}=await admin(ctx,a.roomId,'content:review')
  const d=await ctx.db.get(a.documentId);if(!d||d.roomId!==a.roomId||d.status!=='draft'||!d.currentVersionId)throw new Error('Unavailable')
  const version=await ctx.db.get(d.currentVersionId)
  if(!version||version.documentId!==d._id||version.state!=='draft'||version.scanStatus!=='pending')throw new Error('Invalid scan transition')
  if(version.authorId===user._id)throw new Error('Separate reviewer required')
- if(version.sha256!==a.sha256)throw new Error('Fingerprint mismatch')
+ if(version.sha256!==a.sha256||version.roomId!==a.roomId)throw new Error('Fingerprint mismatch')
+ // Rejection may be precautionary; a positive attestation requires a recent verified delivery.
+ if(a.verdict==='clean'){
+  if(!reviewEnabled())throw new Error('Review delivery disabled')
+  const identity=await ctx.auth.getUserIdentity(),sessionId=typeof identity?.sessionId==='string'?identity.sessionId:null
+  if(!sessionId)throw new Error('Verified review delivery required')
+  const now=Date.now()
+  const receipt=await ctx.db.query('documentDeliveryTickets').withIndex('by_review_receipt',q=>q.eq('versionId',version._id).eq('authUserId',user._id).eq('reviewSessionId',sessionId).gt('reviewCompletedAt',now-REVIEW_RECEIPT_MS)).order('desc').first()
+  if(!receipt||receipt.roomId!==a.roomId||receipt.documentId!==d._id||receipt.reviewConsumedAt===undefined||receipt.expiresAt<=now)throw new Error('Verified review delivery required')
+  await ctx.db.delete(receipt._id)
+ }
  await ctx.db.patch(version._id,{scanStatus:a.verdict,scanMethod:'manual',scanBy:user._id,scanAt:Date.now()})
  await ctx.db.insert('auditLogs',{actorId:user._id,event:'document.manual_review_'+a.verdict,resourceId:version._id,at:Date.now()})
  return {ok:true}
