@@ -29,6 +29,7 @@ import type * as media from "../media.js";
 import type * as mfa from "../mfa.js";
 import type * as nda from "../nda.js";
 import type * as outbox from "../outbox.js";
+import type * as pdfAssembly from "../pdfAssembly.js";
 import type * as portal from "../portal.js";
 import type * as qa from "../qa.js";
 import type * as stagingCms from "../stagingCms.js";
@@ -62,6 +63,7 @@ declare const fullApi: ApiFromModules<{
   mfa: typeof mfa;
   nda: typeof nda;
   outbox: typeof outbox;
+  pdfAssembly: typeof pdfAssembly;
   portal: typeof portal;
   qa: typeof qa;
   stagingCms: typeof stagingCms;
