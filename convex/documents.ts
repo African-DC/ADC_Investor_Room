@@ -5,6 +5,7 @@ import { v } from 'convex/values'
 import { identity,grantsFor,acceptance } from './portal'
 import { internal } from './_generated/api'
 import { admin } from './admin'
+import { requireMfaForSession } from './mfa'
 import { MAX_UPLOAD,MAX_MULTIPART_UPLOAD,UPLOAD_PART_BYTES,validUpload } from '../src/features/documents/uploadRules'
 import { recordAuthorized } from './analytics'
 import { permits } from './lib/roomPolicy'
@@ -107,6 +108,32 @@ export const resolveItems=query({
   const candidates=await Promise.all([...ids].map(id=>ctx.db.get(id)))
   const rows=candidates.filter((row):row is Doc<'documents'>=>!!row&&row.roomId===a.roomId&&row.status==='published')
   return await projectDocuments(ctx,scope,rows)
+ }
+})
+// Draft review is deliberately separate from investor publication policy.
+function reviewEnabled(){return enabled()&&process.env.ADC_STAGING_ADMIN_UI==='true'&&process.env.ADC_STAGING_CMS==='true'}
+async function draftVersionFor(ctx:QueryCtx|MutationCtx,roomId:Id<'rooms'>,documentId:Id<'documents'>){
+ const d=await ctx.db.get(documentId)
+ if(!d||d.roomId!==roomId||d.status!=='draft'||!d.currentVersionId)return null
+ const version=await ctx.db.get(d.currentVersionId)
+ if(!version||version.roomId!==roomId||version.documentId!==d._id||version.state!=='draft'||version.scanStatus==='rejected'||version.mime!=='application/pdf'||!version.storageId||!Number.isSafeInteger(version.sizeBytes)||version.sizeBytes<5||version.sizeBytes>maxSize)return null
+ return version
+}
+export const authorizeReviewDelivery=mutation({
+ args:{roomId:v.id('rooms'),documentId:v.id('documents'),deliverySecret:v.string(),ticket:v.string()},
+ returns:v.union(v.null(),v.object({sha256:v.string(),sizeBytes:v.number(),mime:v.string()})),
+ handler:async(ctx,a)=>{
+  const secret=process.env.ADC_DOCUMENT_DELIVERY_SECRET
+  if(!reviewEnabled()||!secret||secret.length<32||a.deliverySecret!==secret||!/^[a-f0-9]{64}$/.test(a.ticket))return null
+  const {user}=await admin(ctx,a.roomId,'content:review')
+  const identity=await ctx.auth.getUserIdentity(),sessionId=typeof identity?.sessionId==='string'?identity.sessionId:null
+  if(!sessionId)return null
+  const version=await draftVersionFor(ctx,a.roomId,a.documentId)
+  if(!version||await ctx.db.query('documentDeliveryTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique())return null
+  const now=Date.now()
+  await ctx.db.insert('documentDeliveryTickets',{ticket:a.ticket,roomId:a.roomId,documentId:a.documentId,versionId:version._id,authUserId:user._id,download:false,reviewSessionId:sessionId,expiresAt:now+60000})
+  await ctx.db.insert('auditLogs',{actorId:user._id,event:'document.review_authorized',resourceId:version._id,at:now})
+  return {sha256:version.sha256,sizeBytes:version.sizeBytes,mime:version.mime}
  }
 })
 // The app server obtains a single-use delivery ticket, not a storage URL.
@@ -353,6 +380,17 @@ export const consumeDelivery=internalMutation({args:{ticket:v.string()},returns:
  if(!ticket)return null
  await ctx.db.delete(ticket._id)
  if(ticket.expiresAt<=Date.now())return null
+ if(ticket.reviewSessionId!==undefined){
+  if(!reviewEnabled()||ticket.download)return null
+  const membership=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',ticket.authUserId).eq('roomId',ticket.roomId)).unique()
+  if(!hasAdminCapability(membership,ticket.authUserId,ticket.roomId,'content:review'))return null
+  try{await requireMfaForSession(ctx,ticket.authUserId,ticket.reviewSessionId)}catch{return null}
+  const version=await draftVersionFor(ctx,ticket.roomId,ticket.documentId)
+  if(!version?.storageId||version._id!==ticket.versionId)return null
+  const meta=await ctx.db.system.get(version.storageId)
+  if(!meta||meta.size!==version.sizeBytes||!storageShaMatches(meta.sha256,version.sha256)||meta.contentType!=='application/pdf')return null
+  return {storageId:version.storageId,sizeBytes:version.sizeBytes,sha256:version.sha256}
+ }
  const room=await ctx.db.get(ticket.roomId);if(!room)return null
  const grants=await grantsFor(ctx,ticket.authUserId,ticket.roomId),nda=await acceptance(ctx,ticket.authUserId,ticket.roomId,room.ndaVersion),now=Date.now()
  if(!permits(ticket.authUserId,room,grants,now,'room:read',undefined,nda)||!permits(ticket.authUserId,room,grants,now,'document:read',ticket.documentId,nda)||ticket.download&&!permits(ticket.authUserId,room,grants,now,'document:download',ticket.documentId,nda))return null
@@ -382,12 +420,12 @@ export const attestManualReview=mutation({args:{roomId:v.id('rooms'),documentId:
  return {ok:true}
 }})
 
-/** Reviewer preview of a DRAFT only (MFA + content:review). Published files are never served this way. */
-export const reviewUrl=query({args:{roomId:v.id('rooms'),documentId:v.id('documents')},handler:async(ctx,a)=>{
+/** A relative authenticated app route, never a Convex storage URL. */
+export const reviewUrl=query({args:{roomId:v.id('rooms'),documentId:v.id('documents')},returns:v.union(v.null(),v.string()),handler:async(ctx,a)=>{
+ if(!reviewEnabled())return null
  await admin(ctx,a.roomId,'content:review')
- const d=await ctx.db.get(a.documentId);if(!d||d.roomId!==a.roomId||d.status!=='draft'||!d.currentVersionId)return null
- const version=await ctx.db.get(d.currentVersionId);if(!version||version.state!=='draft'||!version.storageId)return null
- return await ctx.storage.getUrl(version.storageId)
+ if(!await draftVersionFor(ctx,a.roomId,a.documentId))return null
+ return '/api/documents/file?review=1&roomId='+encodeURIComponent(a.roomId)+'&documentId='+encodeURIComponent(a.documentId)
 }})
 
 // Operator-only, read-only inventory. A candidate is NOT permission to delete.
