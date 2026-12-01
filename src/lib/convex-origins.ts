@@ -2,7 +2,7 @@
  * ADC hosted deployments use paired native Convex endpoints. Custom origins require a
  * separate reviewed configuration; local HTTP is restricted to non-hosted loopback.
  */
-export function resolveConvexOrigins(env:{VITE_CONVEX_URL?:string;VITE_CONVEX_SITE_URL?:string;VERCEL_ENV?:string;NODE_ENV?:string}):{convexUrl:string;convexSiteUrl:string}|null{
+export function resolveConvexOrigins(env:Record<string,string|undefined>):{convexUrl:string;convexSiteUrl:string}|null{
  try{
   if(!env.VITE_CONVEX_URL||!env.VITE_CONVEX_SITE_URL)return null
   const cloud=new URL(env.VITE_CONVEX_URL),site=new URL(env.VITE_CONVEX_SITE_URL)
