@@ -1,9 +1,9 @@
 // Admin TOTP MFA. Proof is bound to the Better Auth session id carried in the Convex JWT.
 import { action,query,mutation,internalMutation,internalQuery } from './_generated/server'
 import type { QueryCtx,MutationCtx } from './_generated/server'
-import { internal,components } from './_generated/api'
+import { internal } from './_generated/api'
 import { v } from 'convex/values'
-import { authComponent } from './auth'
+import { authComponent,hasLiveVerifiedSession } from './auth'
 import {isAdminRoomOpen,canRestoreRoom,hasAdminCapability} from './lib/adminPolicy'
 import { base32Encode,verifyTotp,seal,unseal,sha256Hex,normalizeRecovery } from './lib/totp'
 const ABSOLUTE_TTL=24*3600_000,LOCK_AFTER=5,LOCK_MS=15*60_000,ISSUER='ADC Investor Room'
@@ -31,10 +31,7 @@ export async function requireMfa(ctx:QueryCtx|MutationCtx,userId:string){
 /** Internal helper for a server-issued single-use ticket bound to an already authenticated session. */
 export async function requireMfaForSession(ctx:QueryCtx|MutationCtx,userId:string,sessionId:string){
  // The ticket consumer has no browser identity: validate the actual Better Auth session.
- const session=await ctx.runQuery(components.betterAuth.adapter.findOne,{model:'session',where:[{field:'_id',value:sessionId}]})
- if(!session||session.userId!==userId||typeof session.expiresAt!=='number'||session.expiresAt<=Date.now())throw Error('MFA required')
- const user=await authComponent.getAnyUserById(ctx,userId)
- if(!user?.emailVerified)throw Error('MFA required')
+ if(!await hasLiveVerifiedSession(ctx,userId,sessionId))throw Error('MFA required')
  await requireMfaProof(ctx,userId,sessionId)
 }
 async function requireMfaProof(ctx:QueryCtx|MutationCtx,userId:string,sessionId:string){
