@@ -985,9 +985,9 @@ it('investor PDF tickets require a live verified session at issue and read, and 
  vi.stubEnv('ADC_CONVEX_PORTAL_ENABLED','true');vi.stubEnv('ADC_CONVEX_DOCUMENTS_ENABLED','true')
  const deliverySecret='fixture-only-document-delivery-secret-123456789'
  vi.stubEnv('ADC_DOCUMENT_DELIVERY_SECRET',deliverySecret)
- const login=async()=>{
-  expect((await post('email-otp/send-verification-otp',{email,type:'sign-in'},'/investor')).status).toBe(200)
-  const signed=await post('sign-in/email-otp',{email,otp:credentials(mails[mails.length-1]).otp},'/investor')
+ const login=async(address=email)=>{
+  expect((await post('email-otp/send-verification-otp',{email:address,type:'sign-in'},'/investor')).status).toBe(200)
+  const signed=await post('sign-in/email-otp',{email:address,otp:credentials(mails[mails.length-1]).otp},'/investor')
   expect(signed.status).toBe(200)
   const cookie=signed.headers.get('set-cookie')!.match(/(?:__Secure-)?better-auth\.session_token=[^;]+/)![0]
   const sess=await (await t.fetch('/api/auth/get-session',{headers:{cookie,origin:site}})).json() as {user:{id:string};session:{id:string}}
@@ -1032,11 +1032,14 @@ it('investor PDF tickets require a live verified session at issue and read, and 
  expect((await read(revoked)).status).toBe(404)
  expect((await read(independent)).status).toBe(200)
  // A ticket tied to a different user's identity must also fail even if both sessions are live.
+ const foreign=await login('foreign-session-investor@example.com')
+ expect(foreign.sess.user.id).not.toBe(second.sess.user.id)
+ expect(await issue(foreign.actor,'8'.repeat(64))).toBeNull()
  const wrong='7'.repeat(64)
  expect(await issue(second.actor,wrong)).not.toBeNull()
  await t.run(async ctx=>{
   const row=await ctx.db.query('documentDeliveryTickets').withIndex('by_ticket',q=>q.eq('ticket',wrong)).unique()
-  await ctx.db.patch(row!._id,{investorSessionId:first.sess.session.id})
+  await ctx.db.patch(row!._id,{investorSessionId:foreign.sess.session.id})
  })
  expect((await read(wrong)).status).toBe(404)
 })
