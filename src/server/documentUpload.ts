@@ -55,7 +55,7 @@ async function largeUploadControl(request:Request,bridge:NonNullable<ReturnType<
  const json=(value:object,status:number)=>Response.json(value,{status,headers:{'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}})
  try{
   const body=JSON.parse(new TextDecoder().decode(await boundedBody(request,4096))) as Record<string,unknown>
-  const {titleFr,titleEn,category,sha256,sizeBytes,uploadKey,ticket}=body
+  const {titleFr,titleEn,category,sha256,sizeBytes,uploadKey,ticket,chunked}=body
   if(typeof titleFr!=='string'||typeof titleEn!=='string'||typeof category!=='string'||typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256)||typeof sizeBytes!=='number'||sizeBytes<=MAX_MULTIPART_UPLOAD||!validUpload({titleFr,titleEn,category,sizeBytes})||typeof uploadKey!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(uploadKey))return response(400)
   const meta={roomId:roomId as Id<'rooms'>,secret,titleFr,titleEn,category,sha256,sizeBytes,uploadKey}
   if(stage==='finish'){
@@ -63,9 +63,9 @@ async function largeUploadControl(request:Request,bridge:NonNullable<ReturnType<
    const documentId=await bridge.fetchAuthMutation(api.documents.finishLargeUpload,{...meta,ticket})
    return json({ok:true,documentId},201)
   }
-  const result=await bridge.fetchAuthMutation(api.documents.beginLargeUpload,{...meta,origin,ticket:randomBytes(32).toString('hex')})
+  const result=await bridge.fetchAuthMutation(api.documents.beginLargeUpload,{...meta,origin,ticket:randomBytes(32).toString('hex'),...(chunked===true?{chunked:true}:{})})
   if(result.status==='confirmed')return json({ok:true,documentId:result.documentId},201)
   if(result.status==='busy')return response(409)
-  return json({ok:true,ticket:result.ticket,target:target.href},200)
+  return json({ok:true,ticket:result.ticket,target:target.href,...(result.offset!==undefined?{offset:result.offset}:{})},200)
  }catch{return response(400)}
 }
