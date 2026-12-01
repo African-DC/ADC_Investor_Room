@@ -154,7 +154,7 @@ it('a verified invited account claims exact room rights and completes session-bo
  const secondSession=await (await t.fetch('/api/auth/get-session',{headers:{cookie:secondCookie!,origin:site}})).json() as {user:{id:string};session:{id:string}}
  const secondActor=t.withIdentity({subject:secondSession.user.id,sessionId:secondSession.session.id})
  expect((await secondActor.action(api.mfa.verify,{code:enrollmentResult.recovery![0]})).ok).toBe(true)
- const revokedArgs={...args,ticket:'e'.repeat(64)}
+ const revokedArgs={...args,ticket:'9'.repeat(64)}
  expect(await secondActor.mutation(api.documents.authorizeReviewDelivery,revokedArgs)).not.toBeNull()
  const signout=await t.fetch('/api/auth/sign-out',{method:'POST',headers:{cookie:secondCookie!,origin:site,'content-type':'application/json'},body:'{}'})
  expect(signout.status).toBe(200)
