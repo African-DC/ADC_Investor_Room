@@ -6,6 +6,7 @@ import { identity,grantsFor,acceptance } from './portal'
 import { internal } from './_generated/api'
 import { admin } from './admin'
 import { requireMfaForSession } from './mfa'
+import { hasLiveVerifiedSession } from './auth'
 import { MAX_UPLOAD,MAX_MULTIPART_UPLOAD,UPLOAD_PART_BYTES,validUpload } from '../src/features/documents/uploadRules'
 import { recordAuthorized } from './analytics'
 import { permits } from './lib/roomPolicy'
@@ -139,16 +140,19 @@ export const authorizeReviewDelivery=mutation({
  }
 })
 // The app server obtains a single-use delivery ticket, not a storage URL.
-export const authorizeDelivery=mutation({args:{roomId:v.id('rooms'),documentId:v.id('documents'),download:v.boolean(),deliverySecret:v.string(),ticket:v.optional(v.string())},handler:async(ctx,a)=>{
+export const authorizeDelivery=mutation({args:{roomId:v.id('rooms'),documentId:v.id('documents'),download:v.boolean(),deliverySecret:v.string(),ticket:v.optional(v.string())},returns:v.union(v.null(),v.object({sha256:v.string(),sizeBytes:v.number(),mime:v.string()})),handler:async(ctx,a)=>{
  const secret=process.env.ADC_DOCUMENT_DELIVERY_SECRET
  if(!secret||secret.length<32||a.deliverySecret!==secret||!a.ticket||!/^([a-f0-9]{64})$/.test(a.ticket))return null
  const scope=await access(ctx,a.roomId)
  if(!scope||!permits(scope.user._id,scope.room,scope.grants,scope.now,'document:read',a.documentId,scope.nda))return null
  if(a.download&&!permits(scope.user._id,scope.room,scope.grants,scope.now,'document:download',a.documentId,scope.nda))return null
+ const actor=await ctx.auth.getUserIdentity()
+ const sessionId=typeof actor?.sessionId==='string'?actor.sessionId:null
+ if(!sessionId||!await hasLiveVerifiedSession(ctx,scope.user._id,sessionId))return null
  const result=await versionFor(ctx,a.documentId,a.roomId)
  if(!result?.version.storageId)return null
  if(await ctx.db.query('documentDeliveryTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket!)).unique())return null
- await ctx.db.insert('documentDeliveryTickets',{ticket:a.ticket,roomId:a.roomId,roomEpoch:scope.room.adminInvitationEpoch??0,documentId:a.documentId,versionId:result.version._id,authUserId:scope.user._id,download:a.download,expiresAt:scope.now+60000})
+ await ctx.db.insert('documentDeliveryTickets',{ticket:a.ticket,roomId:a.roomId,roomEpoch:scope.room.adminInvitationEpoch??0,documentId:a.documentId,versionId:result.version._id,authUserId:scope.user._id,investorSessionId:sessionId,download:a.download,expiresAt:scope.now+60000})
  await ctx.db.insert('auditLogs',{actorId:scope.user._id,event:a.download?'document.download_authorized':'document.view_authorized',resourceId:result.version._id,at:scope.now})
  await recordAuthorized(ctx,a.roomId,scope.user._id,a.download?'document_download_authorized':'document_view_authorized',a.documentId)
  return {sha256:result.version.sha256,sizeBytes:result.version.sizeBytes,mime:result.version.mime}
@@ -427,6 +431,8 @@ export const consumeDelivery=internalMutation({args:{ticket:v.string()},returns:
   if(!meta||meta.size!==version.sizeBytes||!storageShaMatches(meta.sha256,version.sha256)||meta.contentType!=='application/pdf')return null
   return {storageId:version.storageId,sizeBytes:version.sizeBytes,sha256:version.sha256}
  }
+ // Legacy investor tickets deliberately fail closed; they were never bound to a session.
+ if(!ticket.investorSessionId||!await hasLiveVerifiedSession(ctx,ticket.authUserId,ticket.investorSessionId))return null
  const grants=await grantsFor(ctx,ticket.authUserId,ticket.roomId),nda=await acceptance(ctx,ticket.authUserId,ticket.roomId,room.ndaVersion),now=Date.now()
  if(!permits(ticket.authUserId,room,grants,now,'room:read',undefined,nda)||!permits(ticket.authUserId,room,grants,now,'document:read',ticket.documentId,nda)||ticket.download&&!permits(ticket.authUserId,room,grants,now,'document:download',ticket.documentId,nda))return null
  const result=await versionFor(ctx,ticket.documentId,ticket.roomId)
