@@ -19,6 +19,10 @@ async function actor(ctx:QueryCtx|MutationCtx){
 export async function requireMfa(ctx:QueryCtx|MutationCtx,userId:string){
  const id=await ctx.auth.getUserIdentity(),sessionId=typeof id?.sessionId==='string'?id.sessionId:null
  if(!sessionId)throw new Error('MFA required')
+ await requireMfaForSession(ctx,userId,sessionId)
+}
+/** Internal helper for a server-issued single-use ticket bound to an already authenticated session. */
+export async function requireMfaForSession(ctx:QueryCtx|MutationCtx,userId:string,sessionId:string){
  const proof=await ctx.db.query('adminMfaProofs').withIndex('by_session',q=>q.eq('sessionId',sessionId)).first()
  if(!proof||!proofValid(proof,userId,Date.now()))throw new Error('MFA required')
  const mfa=await ctx.db.query('adminMfa').withIndex('by_user',q=>q.eq('authUserId',userId)).unique()
