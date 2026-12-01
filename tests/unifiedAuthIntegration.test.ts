@@ -768,3 +768,21 @@ it('operator email smoke test cannot run outside staging',async()=>{
  vi.stubEnv('ADC_STAGING_ADMIN_UI','false')
  await expect(t.mutation(internal.outbox.smokeTest,{roomId,to:'fixture@example.com'})).rejects.toThrow('Unavailable')
 })
+
+it('uncertain administrator invitation delivery does not automatically replace a possibly delivered OTP',async()=>{
+ const {t,post,mails}=setup(),email='uncertain-admin@example.com'
+ const roomId=await t.mutation(internal.stagingCms.createRoom,{name:'Fixture',organizationId:'uncertain',operatorId:'ops'})
+ await t.mutation(internal.team.inviteInternal,{roomId,email,capabilities:['access:manage'],operatorId:'ops'})
+ vi.stubGlobal('fetch',async(input:RequestInfo|URL,init?:RequestInit)=>{
+  if(String(input)!=='https://api.resend.com/emails')throw Error('Unexpected outbound request')
+  mails.push(JSON.parse(String(init?.body)) as Mail)
+  return new Response('uncertain',{status:503})
+ })
+ const row=await t.run(ctx=>ctx.db.query('emailOutbox').first())
+ await t.action(internal.outbox.deliver,{id:row!._id})
+ expect((await t.run(ctx=>ctx.db.get(row!._id)))?.status).toBe('failed')
+ const code=credentials(mails[0]).otp
+ await t.action(internal.outbox.deliver,{id:row!._id});await t.mutation(internal.outbox.sweep,{})
+ expect(mails).toHaveLength(1)
+ expect((await post('sign-in/email-otp',{email,otp:code})).status).toBe(200)
+})
