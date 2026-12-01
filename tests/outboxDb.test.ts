@@ -22,7 +22,7 @@ it('retries transient failures with backoff, fails permanently on client errors,
  const responses=[new Response('busy',{status:503}),new Response(JSON.stringify({id:'em_1'}),{status:200})]
  vi.stubGlobal('fetch',async(_u:string,init:{headers:Record<string,string>})=>{calls.push({headers:init.headers});return responses.shift()!})
  const t=convexTest(schema,modules)
- const id=(await t.run(ctx=>enqueue(ctx,{key:'retry-me',kind:'admin_invite',to:'a@b.co',vars:{email:'a@b.co',expires:'demain'}})))!
+ const id=(await t.run(ctx=>enqueue(ctx,{key:'retry-me',kind:'request_received',to:'a@b.co',vars:{name:'Fixture'}})))!
  await t.action(internal.outbox.deliver,{id})
  let r=(await t.run(ctx=>ctx.db.get(id)))!;expect(r.status).toBe('pending');expect(r.lastError).toContain('503');expect(r.attempts).toBe(1)
  vi.setSystemTime(Date.now()+61_000);await t.action(internal.outbox.deliver,{id})
@@ -32,13 +32,13 @@ it('retries transient failures with backoff, fails permanently on client errors,
  await t.action(internal.outbox.deliver,{id});expect(calls).toHaveLength(2)
  // 4xx -> failed immediately with the reason
  responses.push(new Response('invalid from',{status:422}))
- const id2=(await t.run(ctx=>enqueue(ctx,{key:'bad',kind:'admin_invite',to:'a@b.co',vars:{email:'a@b.co',expires:'x'}})))!
+ const id2=(await t.run(ctx=>enqueue(ctx,{key:'bad',kind:'request_received',to:'a@b.co',vars:{name:'Fixture'}})))!
  await t.action(internal.outbox.deliver,{id:id2})
  const r2=(await t.run(ctx=>ctx.db.get(id2)))!;expect(r2.status).toBe('failed');expect(r2.lastError).toContain('422')
 })
 it('marks missing configuration as pending (not sent) and recovers stuck rows',async()=>{
  const t=convexTest(schema,modules)
- const id=(await t.run(ctx=>enqueue(ctx,{key:'nocfg',kind:'qa_answer',to:'a@b.co',vars:{subject:'Q'}})))!
+ const id=(await t.run(ctx=>enqueue(ctx,{key:'nocfg',kind:'request_received',to:'a@b.co',vars:{name:'Fixture'}})))!
  await t.action(internal.outbox.deliver,{id})
  const r=(await t.run(ctx=>ctx.db.get(id)))!;expect(r.status).toBe('pending');expect(r.lastError).toContain('non configuré')
  await t.run(ctx=>ctx.db.patch(id,{status:'sending',nextAttemptAt:Date.now()-20*60_000}))
@@ -54,15 +54,15 @@ it('repeating identical admin invitations preserves the receipt and enqueues onc
  const first=await t.mutation(internal.team.inviteInternal,args)
  expect(await t.mutation(internal.team.inviteInternal,args)).toBe(first)
  expect(await t.run(ctx=>ctx.db.query('emailOutbox').collect())).toHaveLength(1)
- expect(await t.query(internal.outbox.invitationForDelivery,{key:'admin_invite:'+first,to:args.email})).not.toBeNull()
- expect(await t.query(internal.outbox.invitationForDelivery,{key:'admin_invite:'+first,to:'other@example.com'})).toBeNull()
+ expect(await t.query(internal.outbox.invitationForDelivery,{key:'admin_invite:'+first,to:args.email,roomId})).not.toBeNull()
+ expect(await t.query(internal.outbox.invitationForDelivery,{key:'admin_invite:'+first,to:'other@example.com',roomId})).toBeNull()
  await t.run(ctx=>ctx.db.patch(first,{revokedAt:Date.now()}))
- expect(await t.query(internal.outbox.invitationForDelivery,{key:'admin_invite:'+first,to:args.email})).toBeNull()
+ expect(await t.query(internal.outbox.invitationForDelivery,{key:'admin_invite:'+first,to:args.email,roomId})).toBeNull()
 })
 
 it('recovers a crashed worker without letting a stale attempt overwrite a newer delivery',async()=>{
  const t=convexTest(schema,modules)
- const id=(await t.run(ctx=>enqueue(ctx,{key:'lease',kind:'qa_answer',to:'a@b.co',vars:{subject:'Q'}})))!
+ const id=(await t.run(ctx=>enqueue(ctx,{key:'lease',kind:'request_received',to:'a@b.co',vars:{name:'Fixture'}})))!
  const first=await t.mutation(internal.outbox.claim,{id});expect(first?.attempts).toBe(1)
  vi.setSystemTime(Date.now()+16*60_000)
  await t.mutation(internal.outbox.sweep,{})
