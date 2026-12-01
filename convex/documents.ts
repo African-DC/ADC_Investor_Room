@@ -5,10 +5,11 @@ import { v } from 'convex/values'
 import { identity,grantsFor,acceptance } from './portal'
 import { internal } from './_generated/api'
 import { admin } from './admin'
-import { MAX_UPLOAD,validUpload } from '../src/features/documents/uploadRules'
+import { MAX_UPLOAD,MAX_MULTIPART_UPLOAD,validUpload } from '../src/features/documents/uploadRules'
 import { recordAuthorized } from './analytics'
 import { permits } from './lib/roomPolicy'
 import { storageShaMatches } from './lib/hash'
+import { hasAdminCapability } from './lib/adminPolicy'
 import { enqueue,emailOf } from './outbox'
 const maxSize=MAX_UPLOAD
 function enabled(){return process.env.ADC_CONVEX_PORTAL_ENABLED==='true'&&process.env.ADC_CONVEX_DOCUMENTS_ENABLED==='true'}
@@ -184,19 +185,94 @@ export const findUpload=mutation({args:uploadFields,returns:v.union(v.id('docume
  const {user}=await admin(ctx,a.roomId,'content:edit')
  return await existingUpload(ctx,a,user._id)
 }})
-export const completeUpload=mutation({args:{...uploadFields,storageId:v.id('_storage')},returns:v.id('documents'),handler:async(ctx,a):Promise<Id<'documents'>>=>{
- validateUploadAttempt(a)
- const {user}=await admin(ctx,a.roomId,'content:edit')
- const prior=await existingUpload(ctx,a,user._id)
+async function registerUpload(ctx:MutationCtx,a:UploadMeta&{storageId:Id<'_storage'>},authorId:string):Promise<Id<'documents'>>{
+ const prior=await existingUpload(ctx,a,authorId)
  if(prior)return prior
  const metadata=await ctx.db.system.get(a.storageId)
  if(!metadata||metadata.size!==a.sizeBytes||!storageShaMatches(metadata.sha256,a.sha256)||metadata.contentType!=='application/pdf'||await ctx.db.query('documentVersions').withIndex('by_storage',q=>q.eq('storageId',a.storageId)).first())throw Error('Invalid storage object')
  const id=await ctx.db.insert('documents',{roomId:a.roomId,titleFr:validateText(a.titleFr,180),titleEn:validateText(a.titleEn,180),category:a.category,status:'draft'})
- const versionId=await ctx.db.insert('documentVersions',{roomId:a.roomId,documentId:id,version:1,storageId:a.storageId,sha256:a.sha256,sizeBytes:a.sizeBytes,mime:'application/pdf',scanStatus:'pending',state:'draft',createdAt:Date.now(),authorId:user._id,...(a.uploadKey?{uploadKey:a.uploadKey,uploadMetadata:uploadMetadata(a)}:{})})
+ const versionId=await ctx.db.insert('documentVersions',{roomId:a.roomId,documentId:id,version:1,storageId:a.storageId,sha256:a.sha256,sizeBytes:a.sizeBytes,mime:'application/pdf',scanStatus:'pending',state:'draft',createdAt:Date.now(),authorId:authorId,...(a.uploadKey?{uploadKey:a.uploadKey,uploadMetadata:uploadMetadata(a)}:{})})
  await ctx.db.patch(id,{currentVersionId:versionId})
- await ctx.db.insert('auditLogs',{actorId:user._id,event:'document.uploaded',resourceId:id,at:Date.now()})
+ await ctx.db.insert('auditLogs',{actorId:authorId,event:'document.uploaded',resourceId:id,at:Date.now()})
  return id
+}
+export const completeUpload=mutation({args:{...uploadFields,storageId:v.id('_storage')},returns:v.id('documents'),handler:async(ctx,a)=>{
+ validateUploadAttempt(a)
+ const {user}=await admin(ctx,a.roomId,'content:edit')
+ // The legacy multipart route stays bounded independently of the overall limit.
+ if(a.sizeBytes>MAX_MULTIPART_UPLOAD)throw Error('Use private upload ticket')
+ return await registerUpload(ctx,a,user._id)
 }})
+const largeTicketResult=v.union(v.object({status:v.literal('confirmed'),documentId:v.id('documents')}),v.object({status:v.literal('ready'),ticket:v.string()}),v.object({status:v.literal('busy')}))
+function largeMeta(a:UploadMeta){validateUploadAttempt(a);if(!a.uploadKey||a.sizeBytes<=MAX_MULTIPART_UPLOAD)throw Error('Unavailable');return a.uploadKey}
+function matchesTicket(t:Doc<'documentUploadTickets'>,a:UploadMeta){return t.roomId===a.roomId&&t.uploadKey===a.uploadKey&&t.metadata===uploadMetadata(a)&&t.sizeBytes===a.sizeBytes&&t.sha256===a.sha256}
+export const beginLargeUpload=mutation({
+ args:{...uploadFields,ticket:v.string(),origin:v.string()},returns:largeTicketResult,
+ handler:async(ctx,a):Promise<{status:'confirmed';documentId:Id<'documents'>}|{status:'ready';ticket:string}|{status:'busy'}>=>{
+  const key=largeMeta(a),{user}=await admin(ctx,a.roomId,'content:edit')
+  const room=await ctx.db.get(a.roomId)
+  if(!room||room.status==='archived'||!/^[a-f0-9]{64}$/.test(a.ticket)||a.origin.length>256)throw Error('Unavailable')
+  const existing=await existingUpload(ctx,a,user._id);if(existing)return {status:'confirmed',documentId:existing}
+  const prior=await ctx.db.query('documentUploadTickets').withIndex('by_room_author_key',q=>q.eq('roomId',a.roomId).eq('authorId',user._id).eq('uploadKey',key)).unique()
+  if(prior){
+   if(!matchesTicket(prior,a)||prior.origin!==a.origin)throw Error('Upload attempt conflict')
+   if(prior.state==='stored'&&prior.storageId&&prior.expiresAt>Date.now()){
+    const documentId=await registerUpload(ctx,{...a,storageId:prior.storageId},user._id)
+    await ctx.db.delete(prior._id);return {status:'confirmed',documentId}
+   }
+   if(prior.state==='receiving'&&prior.expiresAt>Date.now())return {status:'busy'}
+   await ctx.db.delete(prior._id)
+  }
+  const active=await ctx.db.query('documentUploadTickets').withIndex('by_room_author_key',q=>q.eq('roomId',a.roomId).eq('authorId',user._id)).take(21)
+  if(active.length>=20)return {status:'busy'}
+  if(await ctx.db.query('documentUploadTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique())throw Error('Unavailable')
+  await ctx.db.insert('documentUploadTickets',{ticket:a.ticket,roomId:a.roomId,authorId:user._id,uploadKey:key,metadata:uploadMetadata(a),sha256:a.sha256,sizeBytes:a.sizeBytes,origin:a.origin,state:'ready',expiresAt:Date.now()+5*60*1000})
+  return {status:'ready',ticket:a.ticket}
+ }})
+export const claimLargeUpload=internalMutation({
+ args:{ticket:v.string(),origin:v.string()},returns:v.union(v.null(),v.object({sizeBytes:v.number()})),
+ handler:async(ctx,a)=>{
+  if(process.env.ADC_CONVEX_UPLOAD_ENABLED!=='true')return null
+  const t=await ctx.db.query('documentUploadTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique()
+  if(!t||t.state!=='ready'||t.expiresAt<=Date.now()||t.origin!==a.origin||t.sizeBytes<=MAX_MULTIPART_UPLOAD||t.sizeBytes>MAX_UPLOAD)return null
+  const room=await ctx.db.get(t.roomId),membership=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',t.authorId).eq('roomId',t.roomId)).unique()
+  if(!room||room.status==='archived'||!hasAdminCapability(membership,t.authorId,t.roomId,'content:edit'))return null
+  await ctx.db.patch(t._id,{state:'receiving'})
+  return {sizeBytes:t.sizeBytes}
+ }})
+export const recordLargeUpload=internalMutation({
+ args:{ticket:v.string(),storageId:v.id('_storage')},returns:v.boolean(),
+ handler:async(ctx,a)=>{
+  const t=await ctx.db.query('documentUploadTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique()
+  if(!t||t.state!=='receiving'||t.expiresAt<=Date.now())return false
+  const m=await ctx.db.system.get(a.storageId)
+  if(!m||m.size!==t.sizeBytes||m.contentType!=='application/pdf'||!storageShaMatches(m.sha256,t.sha256))return false
+  await ctx.db.patch(t._id,{state:'stored',storageId:a.storageId})
+  return true
+ }})
+export const abandonLargeUpload=internalMutation({
+ args:{ticket:v.string()},returns:v.null(),handler:async(ctx,a)=>{
+  const t=await ctx.db.query('documentUploadTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique()
+  if(t?.state==='receiving')await ctx.db.delete(t._id)
+  return null
+ }})
+export const finishLargeUpload=mutation({
+ args:{...uploadFields,ticket:v.string()},returns:v.id('documents'),handler:async(ctx,a)=>{
+  largeMeta(a);const {user}=await admin(ctx,a.roomId,'content:edit')
+  const room=await ctx.db.get(a.roomId);if(!room||room.status==='archived')throw Error('Unavailable')
+  const existing=await existingUpload(ctx,a,user._id);if(existing)return existing
+  const t=await ctx.db.query('documentUploadTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique()
+  if(!t||t.authorId!==user._id||!matchesTicket(t,a)||t.state!=='stored'||!t.storageId||t.expiresAt<=Date.now())throw Error('Unavailable')
+  const id=await registerUpload(ctx,{...a,storageId:t.storageId},user._id)
+  await ctx.db.delete(t._id);return id
+ }})
+export const purgeUploadTickets=internalMutation({
+ args:{},returns:v.number(),handler:async ctx=>{
+  const expired=await ctx.db.query('documentUploadTickets').withIndex('by_expiry',q=>q.lt('expiresAt',Date.now())).take(100)
+  // Storage objects are only audited, never deleted here.
+  for(const t of expired)await ctx.db.delete(t._id)
+  return expired.length
+ }})
 export const adminPublish=mutation({args:{roomId:v.id('rooms'),documentId:v.id('documents')},handler:async(ctx,a):Promise<{ok:boolean}>=>{
  const {user}=await admin(ctx,a.roomId,'content:review')
  const d=await ctx.db.get(a.documentId);if(!d||d.roomId!==a.roomId||!d.currentVersionId||!(await ctx.db.get(d.currentVersionId))?.storageId)throw Error('Unavailable')
