@@ -36,7 +36,7 @@ async function createInvite(ctx:MutationCtx,roomId:Id<'rooms'>,email:string,capa
 /** Operator CLI bootstrap. */
 export const inviteInternal=internalMutation({args:{roomId:v.id('rooms'),email:v.string(),capabilities:v.array(v.string()),operatorId:v.string()},handler:(ctx,a)=>createInvite(ctx,a.roomId,a.email,a.capabilities,a.operatorId)})
 const inviteView=v.object({id:v.id('adminInvites'),email:v.string(),capabilities:v.array(v.string()),createdAt:v.number(),expiresAt:v.number(),status:v.string()})
-function viewInvite(i:Doc<'adminInvites'>,now:number){return {id:i._id,email:i.email,capabilities:i.capabilities,createdAt:i.createdAt,expiresAt:i.expiresAt,status:i.revokedAt?'revoked':i.acceptedAt?'accepted':i.expiresAt<=now?'expired':'pending'}}
+function viewInvite(i:Doc<'adminInvites'>,now:number,room?:Doc<'rooms'>|null){return {id:i._id,email:i.email,capabilities:i.capabilities,createdAt:i.createdAt,expiresAt:i.expiresAt,status:i.revokedAt!==undefined?'revoked':i.acceptedAt!==undefined?'accepted':room!==undefined&&!invitationRoomOpen(room,i)?'revoked':i.expiresAt<=now?'expired':'pending'}}
 /** An admin may only delegate capabilities they hold themselves. */
 export const invite=mutation({args:{roomId:v.id('rooms'),email:v.string(),capabilities:v.array(v.string())},handler:async(ctx,a)=>{
  const {user,membership}=await admin(ctx,a.roomId,'access:manage')
@@ -68,7 +68,8 @@ export async function readTeam(ctx:QueryCtx,a:{roomId:Id<'rooms'>},actor:Awaited
  const {user}=actor
  const members=[]
  for(const m of await ctx.db.query('stagingAdminMemberships').withIndex('by_room',q=>q.eq('roomId',a.roomId)).collect()){const u=await authComponent.getAnyUserById(ctx,m.authUserId).catch(()=>null);members.push({id:m._id,name:u?.name??'—',email:u?.email??'—',capabilities:m.capabilities,revoked:!!m.revokedAt,self:m.authUserId===user._id})}
- const invites=(await ctx.db.query('adminInvites').withIndex('by_room',q=>q.eq('roomId',a.roomId)).order('desc').take(100)).map(i=>viewInvite(i,Date.now()))
+ const room=await ctx.db.get(a.roomId)
+ const invites=(await ctx.db.query('adminInvites').withIndex('by_room',q=>q.eq('roomId',a.roomId)).order('desc').take(100)).map(i=>viewInvite(i,Date.now(),room))
  return {members,invites}
 }
 export const list=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>{const actor=await admin(ctx,a.roomId,'access:manage');return readTeam(ctx,a,actor)}})
