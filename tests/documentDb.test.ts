@@ -18,7 +18,7 @@ it('unscanned document cannot publish, requires separate operator, storage hash/
  await expect(t.mutation(internal.documents.registerDraft,{...args,...file})).rejects.toThrow('Invalid document')
  const versionId=await t.run(async ctx=>{const d=await ctx.db.get(documentId);if(!d?.currentVersionId)throw Error('Missing fixture');return d.currentVersionId})
  await expect(t.mutation(internal.documents.publish,{documentId,operatorId:'reviewer'})).rejects.toThrow('Publication denied')
- await t.mutation(internal.documents.recordScan,{versionId,status:'clean',operatorId:'scanner'})
+ await t.mutation(internal.documents.recordScan,{versionId,storageId:file.storageId,sha256:file.sha256,status:'clean',operatorId:'scanner'})
  await expect(t.mutation(internal.documents.publish,{documentId,operatorId:'author'})).rejects.toThrow('Publication denied')
  await t.mutation(internal.documents.publish,{documentId,operatorId:'reviewer'})
  expect(await t.run(async ctx=>(await ctx.db.get(documentId))?.status)).toBe('published')
