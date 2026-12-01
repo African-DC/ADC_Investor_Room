@@ -20,6 +20,9 @@ export async function deliverDocument(request:Request){
   if(!result.ok||Number(result.headers.get('content-length'))!==file.sizeBytes||result.headers.get('content-type')!=='application/pdf')return denied()
   const bytes=new Uint8Array(await result.arrayBuffer())
   if(bytes.length!==file.sizeBytes||createHash('sha256').update(bytes).digest('hex')!==file.sha256||!isPdf(bytes))return denied()
-  return new Response(bytes,{status:200,headers:{...headers,'Content-Type':'application/pdf','Content-Length':String(bytes.length),'Content-Disposition':download?'attachment; filename="adc-document.pdf"':'inline; filename="adc-document.pdf"'}})
+  // Verify the complete file before releasing any bytes, then stream to bypass Vercel's buffered response ceiling.
+  const chunkSize=256*1024;let offset=0
+  const body=new ReadableStream<Uint8Array>({pull(controller){if(offset>=bytes.length){controller.close();return}const end=Math.min(offset+chunkSize,bytes.length);controller.enqueue(bytes.subarray(offset,end));offset=end}})
+  return new Response(body,{status:200,headers:{...headers,'Content-Type':'application/pdf','Content-Length':String(bytes.length),'Content-Disposition':download?'attachment; filename="adc-document.pdf"':'inline; filename="adc-document.pdf"'}})
  }catch{return denied()}
 }

@@ -1,6 +1,6 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import {createHash} from 'node:crypto'
-import {MAX_UPLOAD,MAX_REQUEST} from '../src/features/documents/uploadRules'
+import {MAX_MULTIPART_UPLOAD,MAX_REQUEST} from '../src/features/documents/uploadRules'
 const {mutate}=vi.hoisted(()=>({mutate:vi.fn()}))
 vi.mock('../src/lib/auth-server',()=>({getAuthBridge:()=>({fetchAuthMutation:mutate})}))
 import {uploadDocument} from '../src/server/documentUpload'
@@ -23,7 +23,7 @@ beforeEach(()=>{
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals()})
 describe('private multipart upload transport',()=>{
  it('validates and uploads a 4 MiB synthetic PDF without exposing storage ID or URL',async()=>{
-  const bytes=pdf(MAX_UPLOAD)
+  const bytes=pdf(MAX_MULTIPART_UPLOAD)
   mutate.mockResolvedValueOnce(target).mockResolvedValueOnce(null).mockResolvedValueOnce('draft-document-id')
   const send=vi.fn().mockResolvedValue(Response.json({storageId:'private-storage-id'}));vi.stubGlobal('fetch',send)
   const res=await uploadDocument(request(bytes))
@@ -33,8 +33,8 @@ describe('private multipart upload transport',()=>{
   expect(send.mock.calls[0][1].headers['Content-Type']).toBe('application/pdf')
   expect(send.mock.calls[0][1].body).toEqual(bytes)
   const expectedHash=createHash('sha256').update(bytes).digest('hex')
-  expect(mutate.mock.calls[1][1]).toMatchObject({sha256:expectedHash,sizeBytes:MAX_UPLOAD,uploadKey:key})
-  expect(mutate.mock.calls[2][1]).toMatchObject({storageId:'private-storage-id',sha256:expectedHash,sizeBytes:MAX_UPLOAD,uploadKey:key})
+  expect(mutate.mock.calls[1][1]).toMatchObject({sha256:expectedHash,sizeBytes:MAX_MULTIPART_UPLOAD,uploadKey:key})
+  expect(mutate.mock.calls[2][1]).toMatchObject({storageId:'private-storage-id',sha256:expectedHash,sizeBytes:MAX_MULTIPART_UPLOAD,uploadKey:key})
  })
  it('returns the existing receipt without sending bytes again',async()=>{
   mutate.mockResolvedValueOnce(target).mockResolvedValueOnce('existing-draft')
@@ -48,7 +48,7 @@ describe('private multipart upload transport',()=>{
   expect((await uploadDocument(request(pdf(8),{length:MAX_REQUEST+1}))).status).toBe(413)
   expect(mutate).not.toHaveBeenCalled()
   mutate.mockResolvedValue(target)
-  expect((await uploadDocument(request(pdf(MAX_UPLOAD+1)))).status).toBe(413)
+  expect((await uploadDocument(request(pdf(MAX_MULTIPART_UPLOAD+1)))).status).toBe(413)
   expect((await uploadDocument(request(pdf(MAX_REQUEST+1)))).status).toBe(413)
   expect((await uploadDocument(request(new TextEncoder().encode('<html>'),{type:'application/pdf'}))).status).toBe(400)
   expect((await uploadDocument(request(pdf(8),{duplicate:true}))).status).toBe(400)

@@ -178,13 +178,40 @@ test('library imports eleven valid PDFs despite one oversized file, retaining th
  let count=0;await page.route('**/api/documents/upload?roomId=*',async route=>{count++;await route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({ok:true,documentId:'library-batch-'+count})})})
  await page.goto('/dev-preview?state=admin#documents')
  const picker=page.getByLabel('Choisir des fichiers PDF');await expect(picker).toBeEnabled()
- const over=Buffer.alloc(4*1024*1024+1,32);over.write('%PDF-1.4\nfixture')
+ const over=Buffer.alloc(12*1024*1024+1,32);over.write('%PDF-1.4\nfixture')
  await picker.setInputFiles([...Array.from({length:11},(_,i)=>pdf('Rapport technique '+(2020+i)+'.pdf')),{name:'Bilan comptable.pdf',mimeType:'application/pdf',buffer:over}])
  await expect(page.getByRole('button',{name:'Importer le lot (11)',exact:true})).toBeEnabled()
  await page.getByRole('button',{name:'Importer le lot (11)',exact:true}).click()
  await expect(page.getByText('11 / 12 PDF importé(s) · 0 prêt(s) · 1 à corriger',{exact:true})).toBeVisible()
  expect(count).toBe(11)
  await page.getByRole('button',{name:/Bilan comptable.pdf/}).filter({hasText:'À corriger'}).click()
- await expect(page.getByText('PDF invalide ou supérieur à 4 Mio.',{exact:false})).toBeVisible()
+ await expect(page.getByText('PDF invalide ou supérieur à 12 Mio.',{exact:false})).toBeVisible()
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
+})
+
+test('6 MiB PDF uses ticket control and raw private transfer, then attaches the confirmed draft',async({page})=>{
+ test.setTimeout(90000)
+ const ticket='ab'.repeat(32),target='https://fixture.convex.site/adc/storage/upload',seen:string[]=[]
+ let digest=''
+ await page.route('**/api/documents/upload?roomId=*&stage=*',async route=>{
+  const stage=new URL(route.request().url()).searchParams.get('stage'),meta=route.request().postDataJSON()
+  expect(meta.sizeBytes).toBe(6*1024*1024);expect(meta.sha256).toMatch(/^[a-f0-9]{64}$/)
+  seen.push(stage!)
+  if(stage==='begin'){digest=meta.sha256;await route.fulfill({status:200,json:{ok:true,ticket,target}})}
+  else{expect(meta.ticket).toBe(ticket);expect(meta.sha256).toBe(digest);await route.fulfill({status:201,json:{ok:true,documentId:'large-private-fixture'}})}
+ })
+ await page.route(target,async route=>{
+  if(route.request().method()==='OPTIONS'){await route.fulfill({status:204,headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'POST','Access-Control-Allow-Headers':'content-type,x-adc-upload-ticket'}});return}
+  seen.push('transfer');expect(route.request().headers()['x-adc-upload-ticket']).toBe(ticket)
+  expect(route.request().postDataBuffer()?.length).toBe(6*1024*1024)
+  await route.fulfill({status:201,headers:{'Access-Control-Allow-Origin':'*'}})
+ })
+ await page.goto('/dev-preview?state=admin#pages')
+ await page.getByRole('button',{name:'Importer un document',exact:true}).click()
+ const picker=page.getByLabel('Choisir des fichiers PDF');await expect(picker).toBeEnabled()
+ const bytes=Buffer.alloc(6*1024*1024,32);bytes.write('%PDF-1.4\nfixture')
+ await picker.setInputFiles({name:'Rapport technique.pdf',mimeType:'application/pdf',buffer:bytes})
+ await page.getByRole('button',{name:'Importer et joindre',exact:true}).click()
+ await expect(page.locator('[data-document-id="large-private-fixture"] .bk-doc')).toBeVisible()
+ expect(seen).toEqual(['begin','transfer','finish'])
 })
