@@ -99,11 +99,11 @@ it('paginates only the selected room and never returns email bodies',async()=>{
 it('manual retry never reuses a delivery attempt, and stale workers cannot settle or send',async()=>{
  const {t,roomId}=await transportFixture(),id=(await t.mutation(internal.outbox.smokeTest,{roomId,to:'a@b.co'}))!
  const first=await t.mutation(internal.outbox.claim,{id});expect(first?.attempts).toBe(1)
- expect(await t.query(internal.outbox.ownsAttempt,{id,attempt:1})).toBe(true)
+ expect(await t.mutation(internal.outbox.ownsAttempt,{id,attempt:1})).toBe(true)
  await t.mutation(internal.outbox.settle,{id,attempt:1,ok:false,retryable:false,error:'fixture'})
  await t.run(async ctx=>restartFailed(ctx,(await ctx.db.get(id))!))
  const second=await t.mutation(internal.outbox.claim,{id});expect(second?.attempts).toBe(2)
- expect(await t.query(internal.outbox.ownsAttempt,{id,attempt:1})).toBe(false)
+ expect(await t.mutation(internal.outbox.ownsAttempt,{id,attempt:1})).toBe(false)
  await t.mutation(internal.outbox.settle,{id,attempt:1,ok:true,retryable:false,providerId:'stale'})
  expect((await t.run(ctx=>ctx.db.get(id)))?.status).toBe('sending')
  await t.mutation(internal.outbox.settle,{id,attempt:2,ok:false,retryable:true,error:'retry'})
@@ -119,7 +119,7 @@ it('crash recovery stops at the attempt budget and does not rotate an uncertain 
  const adminRow=await t.run(ctx=>ctx.db.query('emailOutbox').withIndex('by_key',q=>q.eq('key','admin_invite:'+invite)).unique())
  expect(await t.mutation(internal.outbox.claim,{id:adminRow!._id})).not.toBeNull()
  vi.setSystemTime(Date.now()+16*60_000)
- expect(await t.query(internal.outbox.ownsAttempt,{id,attempt:6})).toBe(false)
+ expect(await t.mutation(internal.outbox.ownsAttempt,{id,attempt:6})).toBe(false)
  await t.mutation(internal.outbox.sweep,{})
  expect((await t.run(ctx=>ctx.db.get(id)))?.status).toBe('failed')
  expect((await t.run(ctx=>ctx.db.get(adminRow!._id)))?.lastError).toContain('Envoi incertain')
