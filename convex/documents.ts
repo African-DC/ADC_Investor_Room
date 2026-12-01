@@ -10,7 +10,7 @@ import { MAX_UPLOAD,MAX_MULTIPART_UPLOAD,UPLOAD_PART_BYTES,validUpload } from '.
 import { recordAuthorized } from './analytics'
 import { permits } from './lib/roomPolicy'
 import { storageShaMatches } from './lib/hash'
-import { hasAdminCapability,isAdminRoomOpen } from './lib/adminPolicy'
+import { hasAdminCapability,isAdminRoomOpen,roomCredentialOpen } from './lib/adminPolicy'
 import { enqueue,documentNoticeRecipient } from './outbox'
 const maxSize=MAX_UPLOAD
 const REVIEW_RECEIPT_MS=15*60*1000
@@ -130,10 +130,10 @@ export const authorizeReviewDelivery=mutation({
   const {user}=await admin(ctx,a.roomId,'content:review')
   const identity=await ctx.auth.getUserIdentity(),sessionId=typeof identity?.sessionId==='string'?identity.sessionId:null
   if(!sessionId)return null
-  const version=await draftVersionFor(ctx,a.roomId,a.documentId)
-  if(!version||await ctx.db.query('documentDeliveryTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique())return null
+  const room=await ctx.db.get(a.roomId),version=await draftVersionFor(ctx,a.roomId,a.documentId)
+  if(!room||!version||await ctx.db.query('documentDeliveryTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique())return null
   const now=Date.now()
-  await ctx.db.insert('documentDeliveryTickets',{ticket:a.ticket,roomId:a.roomId,documentId:a.documentId,versionId:version._id,authUserId:user._id,download:false,reviewSessionId:sessionId,expiresAt:now+60000})
+  await ctx.db.insert('documentDeliveryTickets',{ticket:a.ticket,roomId:a.roomId,roomEpoch:room.adminInvitationEpoch??0,documentId:a.documentId,versionId:version._id,authUserId:user._id,download:false,reviewSessionId:sessionId,expiresAt:now+60000})
   await ctx.db.insert('auditLogs',{actorId:user._id,event:'document.review_authorized',resourceId:version._id,at:now})
   return {sha256:version.sha256,sizeBytes:version.sizeBytes,mime:version.mime}
  }
@@ -148,7 +148,7 @@ export const authorizeDelivery=mutation({args:{roomId:v.id('rooms'),documentId:v
  const result=await versionFor(ctx,a.documentId,a.roomId)
  if(!result?.version.storageId)return null
  if(await ctx.db.query('documentDeliveryTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket!)).unique())return null
- await ctx.db.insert('documentDeliveryTickets',{ticket:a.ticket,roomId:a.roomId,documentId:a.documentId,versionId:result.version._id,authUserId:scope.user._id,download:a.download,expiresAt:scope.now+60000})
+ await ctx.db.insert('documentDeliveryTickets',{ticket:a.ticket,roomId:a.roomId,roomEpoch:scope.room.adminInvitationEpoch??0,documentId:a.documentId,versionId:result.version._id,authUserId:scope.user._id,download:a.download,expiresAt:scope.now+60000})
  await ctx.db.insert('auditLogs',{actorId:scope.user._id,event:a.download?'document.download_authorized':'document.view_authorized',resourceId:result.version._id,at:scope.now})
  await recordAuthorized(ctx,a.roomId,scope.user._id,a.download?'document_download_authorized':'document_view_authorized',a.documentId)
  return {sha256:result.version.sha256,sizeBytes:result.version.sizeBytes,mime:result.version.mime}
@@ -271,7 +271,12 @@ export const beginLargeUpload=mutation({
   if(!room||room.status==='archived'||!/^[a-f0-9]{64}$/.test(a.ticket)||a.origin.length>256)throw Error('Unavailable')
   const existing=await existingUpload(ctx,a,user._id);if(existing)return {status:'confirmed',documentId:existing}
   const prior=await ctx.db.query('documentUploadTickets').withIndex('by_room_author_key',q=>q.eq('roomId',a.roomId).eq('authorId',user._id).eq('uploadKey',key)).unique()
-  if(prior){
+  if(prior&&!roomCredentialOpen(room,prior)){
+   // Never recover bytes or a stored receipt from a previous room lifecycle.
+   if(prior.ticket===a.ticket)throw Error('Unavailable')
+   await clearUploadParts(ctx,prior)
+   await ctx.db.delete(prior._id)
+  }else if(prior){
    if(!matchesTicket(prior,a)||prior.origin!==a.origin)throw Error('Upload attempt conflict')
    if(prior.state==='stored'&&prior.storageId&&prior.expiresAt>Date.now()){
     const documentId=await registerUpload(ctx,{...a,storageId:prior.storageId},user._id)
@@ -291,7 +296,7 @@ export const beginLargeUpload=mutation({
   const active=await ctx.db.query('documentUploadTickets').withIndex('by_room_author_expiry',q=>q.eq('roomId',a.roomId).eq('authorId',user._id).gt('expiresAt',Date.now())).take(20)
   if(active.length>=20)return {status:'busy'}
   if(await ctx.db.query('documentUploadTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique())throw Error('Unavailable')
-  await ctx.db.insert('documentUploadTickets',{ticket:a.ticket,roomId:a.roomId,authorId:user._id,uploadKey:key,metadata:uploadMetadata(a),sha256:a.sha256,sizeBytes:a.sizeBytes,origin:a.origin,state:'ready',expiresAt:Date.now()+(a.chunked?STORED_RECEIPT_MS:LARGE_TICKET_MS),...(a.chunked?{parts:[]}: {})})
+  await ctx.db.insert('documentUploadTickets',{ticket:a.ticket,roomId:a.roomId,roomEpoch:room.adminInvitationEpoch??0,authorId:user._id,uploadKey:key,metadata:uploadMetadata(a),sha256:a.sha256,sizeBytes:a.sizeBytes,origin:a.origin,state:'ready',expiresAt:Date.now()+(a.chunked?STORED_RECEIPT_MS:LARGE_TICKET_MS),...(a.chunked?{parts:[]}: {})})
   return {status:'ready',ticket:a.ticket,...(a.chunked?{offset:0}:{})}
  }})
 export const claimLargeUpload=internalMutation({
@@ -301,7 +306,7 @@ export const claimLargeUpload=internalMutation({
   const t=await ctx.db.query('documentUploadTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique()
   if(!t||t.parts!==undefined||t.state!=='ready'||t.expiresAt<=Date.now()||t.origin!==a.origin||t.sizeBytes<=MAX_MULTIPART_UPLOAD||t.sizeBytes>MAX_UPLOAD)return null
   const room=await ctx.db.get(t.roomId),membership=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',t.authorId).eq('roomId',t.roomId)).unique()
-  if(!room||room.status==='archived'||!hasAdminCapability(membership,t.authorId,t.roomId,'content:edit'))return null
+  if(!roomCredentialOpen(room,t)||!hasAdminCapability(membership,t.authorId,t.roomId,'content:edit'))return null
   await ctx.db.patch(t._id,{state:'receiving',expiresAt:Date.now()+LARGE_TICKET_MS})
   return {sizeBytes:t.sizeBytes}
  }})
@@ -316,7 +321,7 @@ async function clearUploadParts(ctx:MutationCtx,t:Doc<'documentUploadTickets'>){
 async function canReceivePart(ctx:MutationCtx,t:Doc<'documentUploadTickets'>){
  if(process.env.ADC_CONVEX_UPLOAD_ENABLED!=='true'||t.expiresAt<=Date.now())return false
  const room=await ctx.db.get(t.roomId),membership=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',t.authorId).eq('roomId',t.roomId)).unique()
- return !!room&&room.status!=='archived'&&hasAdminCapability(membership,t.authorId,t.roomId,'content:edit')
+ return roomCredentialOpen(room,t)&&hasAdminCapability(membership,t.authorId,t.roomId,'content:edit')
 }
 export const claimUploadPart=internalMutation({
  args:{ticket:v.string(),origin:v.string(),offset:v.number()},
@@ -354,7 +359,7 @@ export const recordLargeUpload=internalMutation({
   if(!t||t.state!=='receiving'||t.expiresAt<=Date.now()||t.parts!==undefined&&((t.leaseUntil??0)<=Date.now()||partOffset(t)!==t.sizeBytes))return false
   if(process.env.ADC_CONVEX_UPLOAD_ENABLED!=='true')return false
   const room=await ctx.db.get(t.roomId),membership=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',t.authorId).eq('roomId',t.roomId)).unique()
-  if(!room||room.status==='archived'||!hasAdminCapability(membership,t.authorId,t.roomId,'content:edit'))return false
+  if(!roomCredentialOpen(room,t)||!hasAdminCapability(membership,t.authorId,t.roomId,'content:edit'))return false
   const m=await ctx.db.system.get(a.storageId)
   if(!m||m.size!==t.sizeBytes||m.contentType!=='application/pdf'||!storageShaMatches(m.sha256,t.sha256))return false
   await clearUploadParts(ctx,t)
@@ -376,7 +381,7 @@ export const finishLargeUpload=mutation({
   const room=await ctx.db.get(a.roomId);if(!room||room.status==='archived')throw Error('Unavailable')
   const existing=await existingUpload(ctx,a,user._id);if(existing)return existing
   const t=await ctx.db.query('documentUploadTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique()
-  if(!t||t.authorId!==user._id||!matchesTicket(t,a)||t.state!=='stored'||!t.storageId||t.expiresAt<=Date.now())throw Error('Unavailable')
+  if(!t||!roomCredentialOpen(room,t)||t.authorId!==user._id||!matchesTicket(t,a)||t.state!=='stored'||!t.storageId||t.expiresAt<=Date.now())throw Error('Unavailable')
   const id=await registerUpload(ctx,{...a,storageId:t.storageId},user._id)
   await ctx.db.delete(t._id);return id
  }})
@@ -406,8 +411,9 @@ export const consumeDelivery=internalMutation({args:{ticket:v.string()},returns:
  if(!enabled())return null
  const ticket=await ctx.db.query('documentDeliveryTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique()
  if(!ticket||ticket.reviewConsumedAt!==undefined)return null
- if(ticket.reviewSessionId===undefined||ticket.expiresAt<=Date.now())await ctx.db.delete(ticket._id)
- if(ticket.expiresAt<=Date.now())return null
+ const room=await ctx.db.get(ticket.roomId)
+ if(ticket.expiresAt<=Date.now()||!roomCredentialOpen(room,ticket)){await ctx.db.delete(ticket._id);return null}
+ if(ticket.reviewSessionId===undefined)await ctx.db.delete(ticket._id)
  if(ticket.reviewSessionId!==undefined){
   // Keep the spent ticket briefly for server-side integrity confirmation; never serve it again.
   await ctx.db.patch(ticket._id,{reviewConsumedAt:Date.now()})
@@ -421,7 +427,6 @@ export const consumeDelivery=internalMutation({args:{ticket:v.string()},returns:
   if(!meta||meta.size!==version.sizeBytes||!storageShaMatches(meta.sha256,version.sha256)||meta.contentType!=='application/pdf')return null
   return {storageId:version.storageId,sizeBytes:version.sizeBytes,sha256:version.sha256}
  }
- const room=await ctx.db.get(ticket.roomId);if(!room)return null
  const grants=await grantsFor(ctx,ticket.authUserId,ticket.roomId),nda=await acceptance(ctx,ticket.authUserId,ticket.roomId,room.ndaVersion),now=Date.now()
  if(!permits(ticket.authUserId,room,grants,now,'room:read',undefined,nda)||!permits(ticket.authUserId,room,grants,now,'document:read',ticket.documentId,nda)||ticket.download&&!permits(ticket.authUserId,room,grants,now,'document:download',ticket.documentId,nda))return null
  const result=await versionFor(ctx,ticket.documentId,ticket.roomId)
@@ -439,7 +444,7 @@ export const completeReviewDelivery=mutation({
   if(!reviewEnabled()||!secret||secret.length<32||a.deliverySecret!==secret||!/^[a-f0-9]{64}$/.test(a.ticket))return false
   const ticket=await ctx.db.query('documentDeliveryTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique()
   const now=Date.now()
-  if(!ticket||!ticket.reviewSessionId||ticket.download||ticket.reviewConsumedAt===undefined||ticket.reviewCompletedAt!==undefined||ticket.expiresAt<=now)return false
+  if(!ticket||!ticket.reviewSessionId||ticket.download||ticket.reviewConsumedAt===undefined||ticket.reviewCompletedAt!==undefined||ticket.expiresAt<=now||!roomCredentialOpen(await ctx.db.get(ticket.roomId),ticket))return false
   const {user}=await admin(ctx,ticket.roomId,'content:review')
   const identity=await ctx.auth.getUserIdentity()
   if(user._id!==ticket.authUserId||identity?.sessionId!==ticket.reviewSessionId)return false
@@ -472,7 +477,7 @@ export const attestManualReview=mutation({args:{roomId:v.id('rooms'),documentId:
   if(!sessionId)throw new Error('Verified review delivery required')
   const now=Date.now()
   const receipt=await ctx.db.query('documentDeliveryTickets').withIndex('by_review_receipt',q=>q.eq('versionId',version._id).eq('authUserId',user._id).eq('reviewSessionId',sessionId).gt('reviewCompletedAt',now-REVIEW_RECEIPT_MS)).order('desc').first()
-  if(!receipt||receipt.roomId!==a.roomId||receipt.documentId!==d._id||receipt.reviewConsumedAt===undefined||receipt.expiresAt<=now)throw new Error('Verified review delivery required')
+  if(!receipt||!roomCredentialOpen(await ctx.db.get(a.roomId),receipt)||receipt.documentId!==d._id||receipt.reviewConsumedAt===undefined||receipt.expiresAt<=now)throw new Error('Verified review delivery required')
   await ctx.db.delete(receipt._id)
  }
  await ctx.db.patch(version._id,{scanStatus:a.verdict,scanMethod:'manual',scanBy:user._id,scanAt:Date.now()})
