@@ -3,7 +3,7 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest'
 import {convexTest} from 'convex-test'
 import schema from '../convex/schema'
 import {internal} from '../convex/_generated/api'
-import {enqueue,readEmailPage} from '../convex/outbox'
+import {enqueue,readEmailPage,restartFailed} from '../convex/outbox'
 import {api} from '../convex/_generated/api'
 const modules=import.meta.glob(['../convex/**/*.*s','!../convex/**/*.test.ts'])
 // Transport-only tests use the explicitly authorized staging smoke path. Authorization
@@ -94,4 +94,34 @@ it('paginates only the selected room and never returns email bodies',async()=>{
  expect((await t.run(ctx=>readEmailPage(ctx,other,{numItems:25,cursor:null}))).page).toHaveLength(1)
  await expect(t.run(ctx=>readEmailPage(ctx,roomId,{numItems:51,cursor:null}))).rejects.toThrow('Invalid page size')
  await expect(t.query(api.outbox.page,{roomId,paginationOpts:{numItems:25,cursor:null}})).rejects.toThrow()
+})
+
+it('manual retry never reuses a delivery attempt, and stale workers cannot settle or send',async()=>{
+ const {t,roomId}=await transportFixture(),id=(await t.mutation(internal.outbox.smokeTest,{roomId,to:'a@b.co'}))!
+ const first=await t.mutation(internal.outbox.claim,{id});expect(first?.attempts).toBe(1)
+ expect(await t.query(internal.outbox.ownsAttempt,{id,attempt:1})).toBe(true)
+ await t.mutation(internal.outbox.settle,{id,attempt:1,ok:false,retryable:false,error:'fixture'})
+ await t.run(async ctx=>restartFailed(ctx,(await ctx.db.get(id))!))
+ const second=await t.mutation(internal.outbox.claim,{id});expect(second?.attempts).toBe(2)
+ expect(await t.query(internal.outbox.ownsAttempt,{id,attempt:1})).toBe(false)
+ await t.mutation(internal.outbox.settle,{id,attempt:1,ok:true,retryable:false,providerId:'stale'})
+ expect((await t.run(ctx=>ctx.db.get(id)))?.status).toBe('sending')
+ await t.mutation(internal.outbox.settle,{id,attempt:2,ok:false,retryable:true,error:'retry'})
+ const pending=await t.run(ctx=>ctx.db.get(id));expect(pending?.status).toBe('pending');expect(pending?.retryBase).toBe(1)
+ expect(pending?.nextAttemptAt).toBe(Date.now()+60_000)
+})
+
+it('crash recovery stops at the attempt budget and does not rotate an uncertain administrator OTP',async()=>{
+ const {t,roomId}=await transportFixture(),id=(await t.mutation(internal.outbox.smokeTest,{roomId,to:'a@b.co'}))!
+ await t.run(ctx=>ctx.db.patch(id,{attempts:5}))
+ const last=await t.mutation(internal.outbox.claim,{id});expect(last?.attempts).toBe(6)
+ const invite=await t.mutation(internal.team.inviteInternal,{roomId,email:'admin@example.com',capabilities:['access:manage'],operatorId:'ops'})
+ const adminRow=await t.run(ctx=>ctx.db.query('emailOutbox').withIndex('by_key',q=>q.eq('key','admin_invite:'+invite)).unique())
+ expect(await t.mutation(internal.outbox.claim,{id:adminRow!._id})).not.toBeNull()
+ vi.setSystemTime(Date.now()+16*60_000)
+ expect(await t.query(internal.outbox.ownsAttempt,{id,attempt:6})).toBe(false)
+ await t.mutation(internal.outbox.sweep,{})
+ expect((await t.run(ctx=>ctx.db.get(id)))?.status).toBe('failed')
+ expect((await t.run(ctx=>ctx.db.get(adminRow!._id)))?.lastError).toContain('Envoi incertain')
+ expect(await t.mutation(internal.outbox.claim,{id:adminRow!._id})).toBeNull()
 })
