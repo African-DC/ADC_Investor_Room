@@ -1,7 +1,7 @@
 // Admin TOTP MFA. Proof is bound to the Better Auth session id carried in the Convex JWT.
 import { action,query,mutation,internalMutation,internalQuery } from './_generated/server'
 import type { QueryCtx,MutationCtx } from './_generated/server'
-import { internal } from './_generated/api'
+import { internal,components } from './_generated/api'
 import { v } from 'convex/values'
 import { authComponent } from './auth'
 import {isAdminRoomOpen,canRestoreRoom,hasAdminCapability} from './lib/adminPolicy'
@@ -26,11 +26,19 @@ async function actor(ctx:QueryCtx|MutationCtx){
 export async function requireMfa(ctx:QueryCtx|MutationCtx,userId:string){
  const id=await ctx.auth.getUserIdentity(),sessionId=typeof id?.sessionId==='string'?id.sessionId:null
  if(!sessionId)throw new Error('MFA required')
- await requireMfaForSession(ctx,userId,sessionId)
+ await requireMfaProof(ctx,userId,sessionId)
 }
 /** Internal helper for a server-issued single-use ticket bound to an already authenticated session. */
 export async function requireMfaForSession(ctx:QueryCtx|MutationCtx,userId:string,sessionId:string){
- const proof=await ctx.db.query('adminMfaProofs').withIndex('by_session',q=>q.eq('sessionId',sessionId)).first()
+ // The ticket consumer has no browser identity: validate the actual Better Auth session.
+ const session=await ctx.runQuery(components.betterAuth.adapter.findOne,{model:'session',where:[{field:'_id',value:sessionId}]})
+ if(!session||session.userId!==userId||typeof session.expiresAt!=='number'||session.expiresAt<=Date.now())throw Error('MFA required')
+ const user=await authComponent.getAnyUserById(ctx,userId)
+ if(!user?.emailVerified)throw Error('MFA required')
+ await requireMfaProof(ctx,userId,sessionId)
+}
+async function requireMfaProof(ctx:QueryCtx|MutationCtx,userId:string,sessionId:string){
+ const proof=await ctx.db.query('adminMfaProofs').withIndex('by_session',q=>q.eq('sessionId',sessionId)).unique()
  if(!proof||!proofValid(proof,userId,Date.now()))throw new Error('MFA required')
  const mfa=await ctx.db.query('adminMfa').withIndex('by_user',q=>q.eq('authUserId',userId)).unique()
  if(mfa?.status!=='active'||(mfa.activatedAt??0)>proof.verifiedAt)throw new Error('MFA required')
@@ -58,15 +66,16 @@ export const beginEnroll=action({args:{},handler:async(ctx):Promise<{uri:string;
  const label=encodeURIComponent(ISSUER+':'+a.email)
  return {uri:`otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(ISSUER)}&algorithm=SHA1&digits=6&period=30`,secret}
 }})
-export const readSealed=internalQuery({args:{},handler:async ctx=>{const a=await actor(ctx);if(!a)return null;const mfa=await ctx.db.query('adminMfa').withIndex('by_user',q=>q.eq('authUserId',a.user._id)).unique();return mfa?{userId:a.user._id,sessionId:a.sessionId,status:mfa.status,secretSealed:mfa.secretSealed,lastStep:mfa.lastStep,lockedUntil:mfa.lockedUntil??0}:null}})
-export const recordAttempt=internalMutation({args:{userId:v.string(),sessionId:v.string(),step:v.union(v.number(),v.null()),activate:v.optional(v.array(v.string())),recoveryHash:v.optional(v.string())},handler:async(ctx,a):Promise<boolean>=>{
+export const readSealed=internalQuery({args:{},handler:async ctx=>{const a=await actor(ctx);if(!a)return null;const mfa=await ctx.db.query('adminMfa').withIndex('by_user',q=>q.eq('authUserId',a.user._id)).unique();return mfa?{mfaId:mfa._id,userId:a.user._id,sessionId:a.sessionId,status:mfa.status,secretSealed:mfa.secretSealed,lastStep:mfa.lastStep,lockedUntil:mfa.lockedUntil??0}:null}})
+export const recordAttempt=internalMutation({args:{mfaId:v.id('adminMfa'),expectedStatus:v.union(v.literal('pending'),v.literal('active')),userId:v.string(),sessionId:v.string(),step:v.union(v.number(),v.null()),activate:v.optional(v.array(v.string())),recoveryHash:v.optional(v.string())},handler:async(ctx,a):Promise<boolean>=>{
  const mfa=await ctx.db.query('adminMfa').withIndex('by_user',q=>q.eq('authUserId',a.userId)).unique(),now=Date.now()
- if(!mfa||(mfa.lockedUntil??0)>now)return false
+ if(!mfa||mfa._id!==a.mfaId||mfa.status!==a.expectedStatus||(mfa.lockedUntil??0)>now)return false
+ if(a.activate&&mfa.status!=='pending'||mfa.status==='pending'&&a.step!==null&&!a.activate)return false
  let ok=false,method:'totp'|'recovery'='totp'
  if(a.recoveryHash&&mfa.status==='active'){const i=mfa.recoveryHashes.indexOf(a.recoveryHash);if(i>=0){ok=true;method='recovery';await ctx.db.patch(mfa._id,{recoveryHashes:mfa.recoveryHashes.filter((_,k)=>k!==i)})}}
  else if(a.step!==null&&a.step>mfa.lastStep){ok=true;await ctx.db.patch(mfa._id,{lastStep:a.step})}
  if(!ok){const failures=mfa.failures+1;await ctx.db.patch(mfa._id,{failures,lockedUntil:failures>=LOCK_AFTER?now+LOCK_MS:undefined});await ctx.db.insert('auditLogs',{actorId:a.userId,event:'admin.mfa.failed',resourceId:a.userId,at:now});return false}
- if(a.activate){if(mfa.status!=='pending')return false;await ctx.db.patch(mfa._id,{status:'active',activatedAt:now,recoveryHashes:a.activate})}
+ if(a.activate){await ctx.db.patch(mfa._id,{status:'active',activatedAt:now,recoveryHashes:a.activate})}
  await ctx.db.patch(mfa._id,{failures:0,lockedUntil:undefined})
  for(const p of await ctx.db.query('adminMfaProofs').withIndex('by_session',q=>q.eq('sessionId',a.sessionId)).collect())await ctx.db.delete(p._id)
  await ctx.db.insert('adminMfaProofs',{authUserId:a.userId,sessionId:a.sessionId,verifiedAt:now+(a.activate?1:0),expiresAt:now+idleMs(),lastActivityAt:now,method})
@@ -79,15 +88,15 @@ export const confirmEnroll=action({args:{code:v.string()},handler:async(ctx,a):P
  const step=await verifyTotp(await unseal(r.secretSealed),a.code.trim(),Date.now(),r.lastStep)
  const recovery=Array.from({length:10},()=>{const b=crypto.getRandomValues(new Uint8Array(5));const s=base32Encode(b).slice(0,8);return s.slice(0,4)+'-'+s.slice(4)})
  const hashes=await Promise.all(recovery.map(c=>sha256Hex(normalizeRecovery(c))))
- const ok=await ctx.runMutation(internal.mfa.recordAttempt,{userId:r.userId,sessionId:r.sessionId,step,activate:step===null?undefined:hashes})
+ const ok=await ctx.runMutation(internal.mfa.recordAttempt,{mfaId:r.mfaId,expectedStatus:r.status,userId:r.userId,sessionId:r.sessionId,step,activate:step===null?undefined:hashes})
  return ok?{ok:true,recovery}:{ok:false}
 }})
 export const verify=action({args:{code:v.string()},handler:async(ctx,a):Promise<{ok:boolean}>=>{
  const r=await ctx.runQuery(internal.mfa.readSealed,{});if(!r||r.status!=='active'||r.lockedUntil>Date.now())return {ok:false}
  const code=a.code.trim()
- if(/^\d{6}$/.test(code)){const step=await verifyTotp(await unseal(r.secretSealed),code,Date.now(),r.lastStep);return {ok:await ctx.runMutation(internal.mfa.recordAttempt,{userId:r.userId,sessionId:r.sessionId,step})}}
- const norm=normalizeRecovery(code);if(norm.length!==8)return {ok:await ctx.runMutation(internal.mfa.recordAttempt,{userId:r.userId,sessionId:r.sessionId,step:null})}
- return {ok:await ctx.runMutation(internal.mfa.recordAttempt,{userId:r.userId,sessionId:r.sessionId,step:null,recoveryHash:await sha256Hex(norm)})}
+ if(/^\d{6}$/.test(code)){const step=await verifyTotp(await unseal(r.secretSealed),code,Date.now(),r.lastStep);return {ok:await ctx.runMutation(internal.mfa.recordAttempt,{mfaId:r.mfaId,expectedStatus:r.status,userId:r.userId,sessionId:r.sessionId,step})}}
+ const norm=normalizeRecovery(code);if(norm.length!==8)return {ok:await ctx.runMutation(internal.mfa.recordAttempt,{mfaId:r.mfaId,expectedStatus:r.status,userId:r.userId,sessionId:r.sessionId,step:null})}
+ return {ok:await ctx.runMutation(internal.mfa.recordAttempt,{mfaId:r.mfaId,expectedStatus:r.status,userId:r.userId,sessionId:r.sessionId,step:null,recoveryHash:await sha256Hex(norm)})}
 }})
 export const endSession=mutation({args:{},handler:async ctx=>{const id=await ctx.auth.getUserIdentity();const sid=typeof id?.sessionId==='string'?id.sessionId:null;if(!sid)return;for(const p of await ctx.db.query('adminMfaProofs').withIndex('by_session',q=>q.eq('sessionId',sid)).collect())await ctx.db.delete(p._id)}})
 /** Operator-only recovery (CLI): wipes MFA so the admin re-enrolls. Audited. */
