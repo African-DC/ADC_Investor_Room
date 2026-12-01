@@ -172,7 +172,7 @@ export const invitationForDelivery=internalQuery({args:{key:v.string(),to:v.stri
 }})
 // A stale action cannot proceed after recovery or manual retry. This is a
 // last-moment fence, not an atomic transaction with the external provider.
-export const ownsAttempt=internalQuery({args:{id:v.id('emailOutbox'),attempt:v.number()},returns:v.boolean(),handler:async(ctx,a)=>{
+export const ownsAttempt=internalMutation({args:{id:v.id('emailOutbox'),attempt:v.number()},returns:v.boolean(),handler:async(ctx,a)=>{
  const row=await ctx.db.get(a.id)
  return !!row&&row.status==='sending'&&row.attempts===a.attempt&&row.nextAttemptAt+LEASE_MS>Date.now()
 }})
@@ -188,7 +188,7 @@ export const deliver=internalAction({args:{id:v.id('emailOutbox')},handler:async
    content={subject:'Invitation privée — ADC Investor Room',...transactionalEmail(site(),{kicker:'INVITATION · INVESTISSEURS',title:'Votre invitation privée.',lead:'African Digit Consulting vous invite à consulter un espace privé. Connectez-vous avec la même adresse e-mail. Votre lien expire le '+details.until+'.',cta:{label:'Accepter l’invitation',path:'/invite#'+job.inviteToken},note:'Lien personnel, réservé à votre adresse. Ne le transférez pas.'})}
   }
   if(job.kind==='admin_invite'){
-   if(!await ctx.runQuery(internal.outbox.ownsAttempt,{id:a.id,attempt:job.attempts}))return
+   if(!await ctx.runMutation(internal.outbox.ownsAttempt,{id:a.id,attempt:job.attempts}))return
    const invite=await ctx.runQuery(internal.outbox.invitationForDelivery,{key:job.key,to:job.to,roomId:job.roomId})
    if(!invite){await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Invitation inactive',retryable:false});return}
    let captured=''
@@ -204,11 +204,11 @@ export const deliver=internalAction({args:{id:v.id('emailOutbox')},handler:async
    const active=job.kind==='admin_invite'?await ctx.runQuery(internal.outbox.invitationForDelivery,args):await ctx.runQuery(internal.outbox.investorInvitationForDelivery,args)
    if(!active){await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Invitation inactive',retryable:false});return}
   }
-  if(!await ctx.runQuery(internal.outbox.ownsAttempt,{id:a.id,attempt:job.attempts}))return
+  if(!await ctx.runMutation(internal.outbox.ownsAttempt,{id:a.id,attempt:job.attempts}))return
   const res=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json','Idempotency-Key':deliveryKey.slice(0,256)},body:JSON.stringify({from,to:[job.to],...content}),signal:AbortSignal.timeout(10000)})
   if(res.ok){const body=await res.json().catch(()=>({}))as {id?:string};await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:true,providerId:body.id,retryable:false});return}
   // Provider response bodies may echo personal data or credentials; retain only the status.
-  await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Resend '+res.status,retryable:res.status===429||(job.kind!=='admin_invite'&&res.status>=500)})
+  await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:job.kind==='admin_invite'&&res.status>=500?'Envoi incertain (Resend '+res.status+') : vérifier avant une nouvelle invitation':'Resend '+res.status,retryable:res.status===429||(job.kind!=='admin_invite'&&res.status>=500)})
  }catch{await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:job.kind==='admin_invite'?'Envoi incertain : vérifier avant une nouvelle invitation':'Service de connexion ou d’envoi indisponible',retryable:job.kind!=='admin_invite'})}
 }})
 /** Safety net: re-schedules due pending rows and recovers rows stuck in "sending" (worker crash). */
