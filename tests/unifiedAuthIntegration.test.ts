@@ -272,6 +272,23 @@ it('upload retries are scoped to the authorized room and actor and commit only o
   const version=await ctx.db.insert('documentVersions',{roomId,documentId:id,version:1,storageId:lateStorage,sha256,sizeBytes:bytes.length,mime:'application/pdf',scanStatus:'clean',state:'published',createdAt:Date.now(),authorId:sess.user.id})
   await ctx.db.patch(id,{currentVersionId:version});return id
  })
+ const preview=await actor.query(api.admin.publishedPreview,{roomId})
+ expect(preview?.documents).toEqual(expected)
+ expect(preview?.documentPage.done).toBe(false)
+ const previewIds=preview!.documents.map(d=>d.id)
+ let pp=preview!.documentPage
+ for(let i=0;i<8&&!pp.done;i++){
+  const p=await actor.query(api.admin.publishedPreviewPage,{roomId,cursor:pp.cursor})
+  expect(p.items.every(d=>d.download===false)).toBe(true)
+  previewIds.push(...p.items.map(d=>d.id));pp={cursor:p.cursor,done:p.done}
+ }
+ expect(pp.done).toBe(true);expect(previewIds).toEqual([first,late])
+ expect((await actor.query(api.admin.publishedPreviewRefs,{roomId,documentIds:[late,first,late,foreignDoc!._id,'invalid']})).map(d=>d.id)).toEqual([late,first])
+ await expect(actor.query(api.admin.publishedPreviewRefs,{roomId,documentIds:[intentional]})).resolves.toEqual([])
+ await expect(actor.query(api.admin.publishedPreviewPage,{roomId:otherRoom,cursor:null})).rejects.toThrow()
+ await expect(t.query(api.admin.publishedPreviewPage,{roomId,cursor:null})).rejects.toThrow()
+ await expect(t.query(api.admin.publishedPreviewRefs,{roomId,documentIds:[first]})).rejects.toThrow()
+ await expect(actor.query(api.admin.publishedPreviewRefs,{roomId,documentIds:Array(101).fill(first)})).rejects.toThrow()
  const firstPage=await actor.query(api.documents.listPage,{roomId,cursor:null})
  expect(firstPage.items).toEqual(expected);expect(firstPage.done).toBe(false);expect(firstPage.cursor).toBeTruthy()
  const found=[...firstPage.items.map(x=>x.id)]
@@ -310,6 +327,8 @@ it('upload retries are scoped to the authorized room and actor and commit only o
  expect(await actor.query(api.documents.list,{roomId})).toEqual([])
  await t.mutation(internal.admin.revokeMembership,{roomId,authUserId:sess.user.id})
  await expect(actor.query(api.admin.publishedPreview,{roomId})).rejects.toThrow()
+ await expect(actor.query(api.admin.publishedPreviewPage,{roomId,cursor:preview!.documentPage.cursor})).rejects.toThrow()
+ await expect(actor.query(api.admin.publishedPreviewRefs,{roomId,documentIds:[late]})).rejects.toThrow()
  await expect(actor.query(api.admin.documentPage,{roomId,cursor:null})).rejects.toThrow()
  await expect(actor.query(api.admin.documentPage,{roomId,cursor:null,ids:[first]})).rejects.toThrow()
  await expect(actor.mutation(api.documents.findUpload,meta)).rejects.toThrow()

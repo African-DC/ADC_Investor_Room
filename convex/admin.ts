@@ -143,6 +143,44 @@ export async function readDashboard(ctx:QueryCtx,a:{roomId:Id<'rooms'>},actor:Aw
  return {room:{id:room._id,name:room.name,description:room.description??'',status:room.status},capabilities,applicants,sections,documents,documentsTruncated,images,reviewers}
 }
 // Administrative read-only preview. Never impersonates a real investor or grants access.
+const previewDocumentItem=v.object({id:v.id('documents'),titleFr:v.string(),titleEn:v.string(),category:v.string(),version:v.number(),sizeBytes:v.number(),download:v.literal(false)})
+async function previewDocuments(ctx:QueryCtx,roomId:Id<'rooms'>,docs:Doc<'documents'>[]){
+ const documents=[]
+ for(const d of docs){
+  if(d.roomId!==roomId||d.status!=='published'||!d.currentVersionId)continue
+  const version=await ctx.db.get(d.currentVersionId)
+  if(!version||version.roomId!==roomId||version.documentId!==d._id||version.state!=='published'||version.scanStatus!=='clean'||version.mime!=='application/pdf'||!version.storageId||!Number.isSafeInteger(version.sizeBytes)||version.sizeBytes<=0||version.sizeBytes>MAX_UPLOAD)continue
+  documents.push({id:d._id,titleFr:d.titleFr,titleEn:d.titleEn,category:d.category,version:version.version,sizeBytes:version.sizeBytes,download:false as const})
+ }
+ return documents
+}
+async function previewPage(ctx:QueryCtx,roomId:Id<'rooms'>,cursor:string|null){
+ if(cursor!==null&&(!cursor||cursor.length>8192))throw Error('Invalid cursor')
+ const page=await ctx.db.query('documents').withIndex('by_room_status',q=>q.eq('roomId',roomId).eq('status','published')).paginate({cursor,numItems:25})
+ return {items:await previewDocuments(ctx,roomId,page.page),cursor:page.isDone?null:page.continueCursor,done:page.isDone}
+}
+async function requirePreview(ctx:QueryCtx,roomId:Id<'rooms'>){
+ const {membership}=await admin(ctx,roomId)
+ if(!membership.capabilities.includes('content:edit')&&!membership.capabilities.includes('content:review'))throw Error('Unauthorized')
+ const room=await ctx.db.get(roomId)
+ if(!room||room.status==='archived')throw Error('Unavailable')
+}
+export const publishedPreviewPage=query({
+ args:{roomId:v.id('rooms'),cursor:v.union(v.null(),v.string())},
+ returns:v.object({items:v.array(previewDocumentItem),cursor:v.union(v.null(),v.string()),done:v.boolean()}),
+ handler:async(ctx,a)=>{await requirePreview(ctx,a.roomId);return await previewPage(ctx,a.roomId,a.cursor)}
+})
+export const publishedPreviewRefs=query({
+ args:{roomId:v.id('rooms'),documentIds:v.array(v.string())},
+ returns:v.array(previewDocumentItem),
+ handler:async(ctx,a)=>{
+  await requirePreview(ctx,a.roomId)
+  if(a.documentIds.length>100||a.documentIds.some(id=>id.length>128))throw Error('Too many document references')
+  const ids=[...new Set(a.documentIds.map(raw=>ctx.db.normalizeId('documents',raw)).filter((id):id is Id<'documents'>=>id!==null))]
+  const rows=await Promise.all(ids.map(id=>ctx.db.get(id)))
+  return await previewDocuments(ctx,a.roomId,rows.filter((d):d is Doc<'documents'>=>d!==null&&d.roomId===a.roomId))
+ }
+})
 export async function readPublishedPreview(ctx:QueryCtx,roomId:Id<'rooms'>){
  const room=await ctx.db.get(roomId)
  if(!room||room.status==='archived')return null
@@ -155,21 +193,12 @@ export async function readPublishedPreview(ctx:QueryCtx,roomId:Id<'rooms'>){
   if(projection&&version)sections.push({...projection,versionId:version._id,slug:section.slug,category:section.category,order:section.order})
  }
  const images=await imagesFor(ctx,roomId,sections.flatMap(s=>[...imageIdsIn(s.blocksFr),...imageIdsIn(s.blocksEn)]))
- const docs=await ctx.db.query('documents').withIndex('by_room_status',q=>q.eq('roomId',roomId).eq('status','published')).take(101)
- if(docs.length>100)throw Error('Pagination required')
- const documents=[]
- for(const d of docs){
-  if(d.status!=='published'||!d.currentVersionId)continue
-  const version=await ctx.db.get(d.currentVersionId)
-  if(!version||version.roomId!==roomId||version.documentId!==d._id||version.state!=='published'||version.scanStatus!=='clean'||version.mime!=='application/pdf'||!version.storageId||!Number.isSafeInteger(version.sizeBytes)||version.sizeBytes<=0||version.sizeBytes>MAX_UPLOAD)continue
-  documents.push({id:d._id,titleFr:d.titleFr,titleEn:d.titleEn,category:d.category,version:version.version,sizeBytes:version.sizeBytes,download:false})
- }
+ const page=await previewPage(ctx,roomId,null)
  const selected={id:room._id,name:room.name}
- return {name:'ADC',rooms:[selected],room:selected,nda:null,sections:sections.sort((a,b)=>a.order-b.order),images,documents}
+ return {name:'ADC',rooms:[selected],room:selected,nda:null,sections:sections.sort((a,b)=>a.order-b.order),images,documents:page.items,documentPage:{cursor:page.cursor,done:page.done}}
 }
 export const publishedPreview=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>{
- const {membership}=await admin(ctx,a.roomId)
- if(!membership.capabilities.includes('content:edit')&&!membership.capabilities.includes('content:review'))throw Error('Unauthorized')
+ await requirePreview(ctx,a.roomId)
  return readPublishedPreview(ctx,a.roomId)
 }})
 export const dashboard=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>readDashboard(ctx,a,await admin(ctx,a.roomId))})
