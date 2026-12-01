@@ -127,7 +127,7 @@ export const restoreRoom=mutation({
   if(!Number.isSafeInteger(a.expectedEpoch)||a.expectedEpoch<0||a.expectedEpoch!==(room.adminInvitationEpoch??0))throw Error('Room lifecycle changed')
   await ctx.db.patch(room._id,{status:'draft'})
   await ctx.db.insert('auditLogs',{actorId:user._id,event:'room.restored_to_draft',resourceId:room._id,at:Date.now()})
-  return {ok:true}
+  return {ok:true as const}
  }
 })
 export async function readAccess(ctx:QueryCtx,a:{roomId:Id<'rooms'>}){
