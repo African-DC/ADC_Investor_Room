@@ -161,15 +161,33 @@ export const registerDraft=internalMutation({args:{roomId:v.id('rooms'),titleFr:
  const versionId=await ctx.db.insert('documentVersions',{roomId:a.roomId,documentId:id,version:1,storageId:a.storageId,sha256:a.sha256,sizeBytes:a.sizeBytes,mime:'application/pdf',scanStatus:'pending',state:'draft',createdAt:Date.now(),authorId:actor})
  await ctx.db.patch(id,{currentVersionId:versionId});await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.document.registered',resourceId:id,at:Date.now()});return id
 }})
-// Trusted staging operator records scan verdict from external scanner. No scan is performed here.
-export const recordScan=internalMutation({args:{versionId:v.id('documentVersions'),status:v.union(v.literal('clean'),v.literal('rejected')),operatorId:v.string()},handler:async(ctx,a)=>{
- staging();const actor=validateText(a.operatorId,200),version=await ctx.db.get(a.versionId)
- if(!version||version.state!=='draft'||version.scanStatus!=='pending')throw Error('Invalid scan transition')
- await ctx.db.patch(version._id,{scanStatus:a.status});await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.document.scan_'+a.status,resourceId:version._id,at:Date.now()})
-}})
+// Trusted staging operator records an external verdict; this does not run or authenticate a scanner.
+async function matchingStoredPdf(ctx:MutationCtx,version:Doc<'documentVersions'>){
+ const metadata=await ctx.db.system.get(version.storageId)
+ return !!metadata&&version.mime==='application/pdf'&&metadata.contentType==='application/pdf'&&Number.isSafeInteger(version.sizeBytes)&&version.sizeBytes>=5&&version.sizeBytes<=maxSize&&metadata.size===version.sizeBytes&&storageShaMatches(metadata.sha256,version.sha256)
+}
+export const recordScan=internalMutation({
+ args:{versionId:v.id('documentVersions'),storageId:v.id('_storage'),sha256:v.string(),status:v.union(v.literal('clean'),v.literal('rejected')),operatorId:v.string()},
+ returns:v.null(),
+ handler:async(ctx,a)=>{
+  staging();const actor=validateText(a.operatorId,200),version=await ctx.db.get(a.versionId)
+  // A legacy unbound clean draft must be scanned again; finalized verdicts are not replayable.
+  if(!version||version.state!=='draft'||!(version.scanStatus==='pending'||(version.scanStatus==='clean'&&!version.scanMethod)))throw Error('Invalid scan transition')
+  const document=await ctx.db.get(version.documentId)
+  if(!document||document.roomId!==version.roomId||document.status!=='draft'||document.currentVersionId!==version._id)throw Error('Invalid scan transition')
+  if(a.storageId!==version.storageId||a.sha256!==version.sha256||!await matchingStoredPdf(ctx,version))throw Error('Scan fingerprint mismatch')
+  const now=Date.now()
+  await ctx.db.patch(version._id,{scanStatus:a.status,scanMethod:'external',scanBy:actor,scanAt:now,scanSha256:a.sha256,scanStorageId:a.storageId})
+  await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.document.scan_'+a.status,resourceId:version._id,at:now})
+  return null
+ }
+})
 export const publish=internalMutation({args:{documentId:v.id('documents'),operatorId:v.string()},handler:async(ctx,a)=>{
  staging();const actor=validateText(a.operatorId,200),d=await ctx.db.get(a.documentId),version=d?.currentVersionId?await ctx.db.get(d.currentVersionId):null
  if(!d||d.status!=='draft'||!version||version.documentId!==d._id||version.roomId!==d.roomId||version.state!=='draft'||version.scanStatus!=='clean'||version.authorId===actor)throw Error('Publication denied')
+ const external=version.scanMethod==='external'&&version.scanSha256===version.sha256&&version.scanStorageId===version.storageId
+ const manual=version.scanMethod==='manual'&&process.env.ADC_MANUAL_SCAN_ALLOWED==='true'
+ if(!(external||manual)||!version.scanBy||!Number.isFinite(version.scanAt)||!await matchingStoredPdf(ctx,version))throw Error('Publication denied')
  await ctx.db.patch(version._id,{state:'published',reviewerId:actor});await ctx.db.patch(d._id,{status:'published'})
  const room=await ctx.db.get(d.roomId),now=Date.now(),seen=new Set<string>()
  for(const g of await ctx.db.query('accessGrants').collect()){if(g.roomId!==d.roomId||g.capability!=='document:read'||g.resourceId!==d._id||g.effect!=='allow'||g.revokedAt||(g.expiresAt&&g.expiresAt<=now)||seen.has(g.authUserId))continue;seen.add(g.authUserId);const u=await emailOf(ctx,g.authUserId);if(u)await enqueue(ctx,{key:'document_published:'+version._id+':'+g.authUserId,kind:'document_published',to:u.email,roomId:d.roomId,vars:{title:d.titleFr,room:room?.name??'Data Room ADC'}})}
