@@ -17,8 +17,8 @@ async function linkApplicant(ctx:MutationCtx,roomId:Id<'rooms'>,profileId:Id<'in
  if(existing)return
  await ctx.db.insert('roomApplicants',{roomId,profileId})
  await ctx.db.insert('auditLogs',{actorId:userId,event:'investor.access_requested',resourceId:profileId,at:Date.now()})
- await enqueue(ctx,{key:'request_received:'+roomId+':'+profileId,kind:'request_received',to:profile.email,roomId,vars:{name:profile.name}})
- for(const a of await adminRecipients(ctx,roomId))await enqueue(ctx,{key:'new_request:'+roomId+':'+profileId+':'+a.email,kind:'new_request',to:a.email,roomId,vars:{name:profile.name,email:profile.email,organization:profile.organization??'',room:room.name}})
+ await enqueue(ctx,{key:'request_received:'+roomId+':'+profileId,kind:'request_received',to:profile.email,roomId,vars:{}})
+ for(const a of await adminRecipients(ctx,roomId))await enqueue(ctx,{key:'new_request:'+roomId+':'+profileId+':'+a.authUserId,kind:'new_request',to:a.email,roomId,vars:{}})
 }
 export const me=query({args:{},handler:async ctx=>{
  const user=await authComponent.safeGetAuthUser(ctx)
