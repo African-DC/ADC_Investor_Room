@@ -509,3 +509,50 @@ export const auditStorage=internalQuery({
   return result
  }
 })
+
+
+// Reverse inventory: verify every version (including archived/rejected) and every current pointer.
+// Internal only, one bounded page per invocation, no URLs, bytes, titles or digests.
+const integrityIssue=v.union(v.literal('missing_room'),v.literal('missing_document'),v.literal('wrong_room'),v.literal('missing_storage'),v.literal('invalid_size'),v.literal('size_mismatch'),v.literal('mime_mismatch'),v.literal('digest_mismatch'),v.literal('missing_current_version'),v.literal('wrong_document'),v.literal('state_mismatch'))
+type IntegrityIssue='missing_room'|'missing_document'|'wrong_room'|'missing_storage'|'invalid_size'|'size_mismatch'|'mime_mismatch'|'digest_mismatch'|'missing_current_version'|'wrong_document'|'state_mismatch'
+export const auditIntegrity=internalQuery({
+ args:{scope:v.union(v.literal('versions'),v.literal('documents')),cursor:v.union(v.null(),v.string())},
+ returns:v.object({scope:v.union(v.literal('versions'),v.literal('documents')),cursor:v.string(),done:v.boolean(),scanned:v.number(),healthy:v.number(),issues:v.array(v.object({id:v.string(),codes:v.array(integrityIssue)}))}),
+ handler:async(ctx,a)=>{
+  const issues:{id:string;codes:IntegrityIssue[]}[]=[]
+  if(a.scope==='versions'){
+   const page=await ctx.db.query('documentVersions').paginate({cursor:a.cursor,numItems:STORAGE_AUDIT_PAGE})
+   for(const version of page.page){
+    const codes:IntegrityIssue[]=[]
+    const [room,document,metadata]=await Promise.all([ctx.db.get(version.roomId),ctx.db.get(version.documentId),ctx.db.system.get(version.storageId)])
+    if(!room)codes.push('missing_room')
+    if(!document)codes.push('missing_document')
+    else if(document.roomId!==version.roomId)codes.push('wrong_room')
+    if(!Number.isSafeInteger(version.sizeBytes)||version.sizeBytes<5||version.sizeBytes>maxSize)codes.push('invalid_size')
+    if(!metadata)codes.push('missing_storage')
+    else{
+     if(metadata.size!==version.sizeBytes)codes.push('size_mismatch')
+     if(metadata.contentType!=='application/pdf'||version.mime!=='application/pdf')codes.push('mime_mismatch')
+     if(!storageShaMatches(metadata.sha256,version.sha256))codes.push('digest_mismatch')
+    }
+    if(codes.length)issues.push({id:version._id,codes})
+   }
+   return {scope:a.scope,cursor:page.continueCursor,done:page.isDone,scanned:page.page.length,healthy:page.page.length-issues.length,issues}
+  }
+  const page=await ctx.db.query('documents').paginate({cursor:a.cursor,numItems:STORAGE_AUDIT_PAGE})
+  for(const document of page.page){
+   const codes:IntegrityIssue[]=[]
+   const room=await ctx.db.get(document.roomId)
+   if(!room)codes.push('missing_room')
+   const version=document.currentVersionId?await ctx.db.get(document.currentVersionId):null
+   if(!version)codes.push('missing_current_version')
+   else{
+    if(version.documentId!==document._id)codes.push('wrong_document')
+    if(version.roomId!==document.roomId)codes.push('wrong_room')
+    if(version.state!==document.status)codes.push('state_mismatch')
+   }
+   if(codes.length)issues.push({id:document._id,codes})
+  }
+  return {scope:a.scope,cursor:page.continueCursor,done:page.isDone,scanned:page.page.length,healthy:page.page.length-issues.length,issues}
+ }
+})
