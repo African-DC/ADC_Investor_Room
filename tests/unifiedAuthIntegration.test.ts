@@ -73,7 +73,8 @@ it('a verified invited account claims exact room rights and completes session-bo
  const enrollment=await actor.action(api.mfa.beginEnroll,{})
  expect(enrollment).not.toBeNull()
  const code=await totpAt(enrollment!.secret,Date.now())
- expect((await actor.action(api.mfa.confirmEnroll,{code})).ok).toBe(true)
+ const enrollmentResult=await actor.action(api.mfa.confirmEnroll,{code})
+ expect(enrollmentResult.ok).toBe(true)
  expect((await actor.query(api.adminPanels.bootstrap,{})).kind).toBe('ready')
  expect((await actor.query(api.admin.sessionCheck,{roomId})).capabilities).toEqual(['access:manage','content:review'])
  const other=t.withIdentity({subject:session.user.id,sessionId:'other-fixture-session'})
@@ -152,9 +153,7 @@ it('a verified invited account claims exact room rights and completes session-bo
  const secondCookie=secondSigned.headers.get('set-cookie')!.match(/(?:__Secure-)?better-auth\.session_token=[^;]+/)?.[0]
  const secondSession=await (await t.fetch('/api/auth/get-session',{headers:{cookie:secondCookie!,origin:site}})).json() as {user:{id:string};session:{id:string}}
  const secondActor=t.withIdentity({subject:secondSession.user.id,sessionId:secondSession.session.id})
- // Retrieve a fresh TOTP step without reusing the previous step.
- const nextStep=await totpAt(enrollment!.secret,Date.now()+30000)
- expect((await secondActor.action(api.mfa.verify,{code:nextStep})).ok).toBe(true)
+ expect((await secondActor.action(api.mfa.verify,{code:enrollmentResult.recovery![0]})).ok).toBe(true)
  const revokedArgs={...args,ticket:'e'.repeat(64)}
  expect(await secondActor.mutation(api.documents.authorizeReviewDelivery,revokedArgs)).not.toBeNull()
  const signout=await t.fetch('/api/auth/sign-out',{method:'POST',headers:{cookie:secondCookie!,origin:site,'content-type':'application/json'},body:'{}'})
