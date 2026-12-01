@@ -2,6 +2,7 @@ import { httpRouter } from 'convex/server'
 import { authComponent,createAuth } from './auth'
 import { httpAction } from './_generated/server'
 import { internal } from './_generated/api'
+import type { Id } from './_generated/dataModel'
 import {isPdf,MAX_UPLOAD} from '../src/features/documents/uploadRules'
 const http=httpRouter()
 authComponent.registerRoutes(http,createAuth)
@@ -77,5 +78,29 @@ http.route({path:'/adc/storage/upload',method:'POST',handler:httpAction(async(ct
   return reply(stored?201:400)
  }catch{return reply(400)}
  finally{if(!stored)await ctx.runMutation(internal.documents.abandonLargeUpload,{ticket})}
+})})
+// Optional isolated-staging scanner callback; no browser access or reusable storage URLs.
+// HMAC authenticates the exact request bytes and a short-lived timestamp.
+http.route({path:'/adc/storage/scan-result',method:'POST',handler:httpAction(async(ctx,request)=>{
+ const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}
+ const reply=(status:number)=>new Response(null,{status,headers})
+ const secret=process.env.ADC_SCAN_CALLBACK_SECRET
+ if(process.env.ADC_STAGING_CMS!=='true'||process.env.ADC_SCAN_CALLBACK_ENABLED!=='true'||!secret||secret.length<32)return reply(404)
+ const timestamp=request.headers.get('x-adc-scan-timestamp'),signature=request.headers.get('x-adc-scan-signature'),length=request.headers.get('content-length')
+ if(!timestamp||!/^[0-9]{10}$/.test(timestamp)||Math.abs(Date.now()-Number(timestamp)*1000)>300000||!signature||!/^[a-f0-9]{64}$/.test(signature)||!length||!/^[1-9][0-9]{0,3}$/.test(length)||Number(length)>4096||request.headers.get('content-type')!=='application/json')return reply(404)
+ try{
+  const body=await readExact(request,Number(length));if(!body)return reply(404)
+  const prefix=new TextEncoder().encode('adc-scan-result-v1:'+timestamp+':')
+  const signed=new Uint8Array(prefix.length+body.length);signed.set(prefix);signed.set(body,prefix.length)
+  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['verify'])
+  const sig=new Uint8Array(32);for(let i=0;i<32;i++)sig[i]=Number.parseInt(signature.slice(i*2,i*2+2),16)
+  if(!await crypto.subtle.verify('HMAC',key,sig,signed))return reply(404)
+  const value:unknown=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body))
+  if(!value||typeof value!=='object'||Array.isArray(value))return reply(404)
+  const a=value as Record<string,unknown>
+  if(Object.keys(a).sort().join(',')!=='sha256,status,storageId,versionId'||typeof a.versionId!=='string'||!a.versionId||a.versionId.length>128||typeof a.storageId!=='string'||!a.storageId||a.storageId.length>128||typeof a.sha256!=='string'||!/^[a-f0-9]{64}$/.test(a.sha256)||(a.status!=='clean'&&a.status!=='rejected'))return reply(404)
+  await ctx.runMutation(internal.documents.recordScan,{versionId:a.versionId as Id<'documentVersions'>,storageId:a.storageId as Id<'_storage'>,sha256:a.sha256,status:a.status,operatorId:'authenticated-scanner'})
+  return reply(204)
+ }catch{return reply(404)}
 })})
 export default http
