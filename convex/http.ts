@@ -24,8 +24,7 @@ http.route({path:'/adc/storage/upload',method:'OPTIONS',handler:httpAction(async
 async function readExact(request:Request,size:number){
  const declared=request.headers.get('content-length')
  if(declared!==null&&Number(declared)!==size)return null
- if(size===0){const reader=request.body?.getReader();if(!reader)return new Uint8Array(0);try{const {done}=await reader.read();if(!done){await reader.cancel();return null}return new Uint8Array(0)}finally{reader.releaseLock()}}
- const reader=request.body?.getReader();if(!reader)return null
+ const reader=request.body?.getReader();if(!reader)return size===0?new Uint8Array(0):null
  const bytes=new Uint8Array(size);let offset=0
  try{while(true){const {done,value}=await reader.read();if(done)break;if(offset+value.length>size){await reader.cancel();return null}bytes.set(value,offset);offset+=value.length}}finally{reader.releaseLock()}
  return offset===size?bytes:null
@@ -56,6 +55,12 @@ http.route({path:'/adc/storage/upload',method:'POST',handler:httpAction(async(ct
      combined.set(new Uint8Array(await blob.arrayBuffer()),written);written+=length
     }
     if(written!==combined.length||!isPdf(combined))return reply(400)
+    const actual=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',combined)),b=>b.toString(16).padStart(2,'0')).join('')
+    if(actual!==claim.sha256){
+     // Terminal integrity mismatch: allow the same authenticated attempt to restart from zero.
+     stored=await ctx.runMutation(internal.documents.resetCorruptUploadParts,{ticket})
+     return reply(422)
+    }
     const storageId=await ctx.storage.store(new Blob([combined],{type:'application/pdf'}))
     stored=await ctx.runMutation(internal.documents.recordLargeUpload,{ticket,storageId})
    }

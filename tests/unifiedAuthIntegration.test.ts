@@ -424,7 +424,7 @@ it('large PDF ticket binds the transfer to room, actor, origin, bytes and a fres
  const meta4={...meta,uploadKey:'12345678-1234-4123-8123-123456789abf'},ticket4='56'.repeat(32),ticket5='78'.repeat(32)
  const partSize=2*1024*1024
  expect(await actor.mutation(api.documents.beginLargeUpload,{...meta4,ticket:ticket4,origin:site,chunked:true})).toEqual({status:'ready',ticket:ticket4,offset:0})
- const part=(token:string,offset:number,body:Uint8Array,origin=site)=>t.fetch('/adc/storage/upload',{method:'POST',headers:{origin,'content-type':'application/octet-stream','x-adc-upload-ticket':token,'x-adc-upload-offset':String(offset)},body})
+ const part=(token:string,offset:number,body:Uint8Array,origin=site)=>t.fetch('/adc/storage/upload',{method:'POST',headers:{origin,'content-type':'application/octet-stream','x-adc-upload-ticket':token,'x-adc-upload-offset':String(offset)},body:new Uint8Array(body)})
  expect((await part(ticket4,partSize,bytes.slice(0,partSize))).status).toBe(404)
  expect((await part(ticket4,0,bytes.slice(0,partSize),'https://other.example.com')).status).toBe(404)
  expect((await part(ticket4,0,bytes.slice(0,partSize-1))).status).toBe(400)
@@ -444,4 +444,12 @@ it('large PDF ticket binds the transfer to room, actor, origin, bytes and a fres
  const chunkedId=await actor.mutation(api.documents.finishLargeUpload,{...meta4,ticket:ticket5})
  const chunkedDoc=await t.run(ctx=>ctx.db.get(chunkedId))
  expect((await t.run(ctx=>ctx.db.get(chunkedDoc!.currentVersionId!)))?.sha256).toBe(sha256)
+ const corruptMeta={...meta,uploadKey:'12345678-1234-4123-8123-123456789ab0'},corruptTicket='90'.repeat(32)
+ expect(await actor.mutation(api.documents.beginLargeUpload,{...corruptMeta,ticket:corruptTicket,origin:site,chunked:true})).toEqual({status:'ready',ticket:corruptTicket,offset:0})
+ expect((await part(corruptTicket,0,bytes.slice(0,partSize))).status).toBe(201)
+ const corrupt=bytes.slice(partSize,partSize*2);corrupt[0]=1
+ expect((await part(corruptTicket,partSize,corrupt)).status).toBe(201)
+ expect((await part(corruptTicket,partSize*2,bytes.slice(partSize*2))).status).toBe(201)
+ expect((await part(corruptTicket,bytes.length,new Uint8Array(0))).status).toBe(422)
+ expect(await actor.mutation(api.documents.beginLargeUpload,{...corruptMeta,ticket:'91'.repeat(32),origin:site,chunked:true})).toEqual({status:'ready',ticket:'91'.repeat(32),offset:0})
 })

@@ -265,13 +265,22 @@ async function canReceivePart(ctx:MutationCtx,t:Doc<'documentUploadTickets'>){
 }
 export const claimUploadPart=internalMutation({
  args:{ticket:v.string(),origin:v.string(),offset:v.number()},
- returns:v.union(v.null(),v.object({sizeBytes:v.number(),totalBytes:v.number(),parts:v.array(v.id('_storage'))})),
+ returns:v.union(v.null(),v.object({sizeBytes:v.number(),totalBytes:v.number(),sha256:v.string(),parts:v.array(v.id('_storage'))})),
  handler:async(ctx,a)=>{
   const t=await ctx.db.query('documentUploadTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique()
   if(!t||t.parts===undefined||t.state!=='ready'||t.origin!==a.origin||t.sizeBytes<=MAX_MULTIPART_UPLOAD||t.sizeBytes>MAX_UPLOAD||!Number.isSafeInteger(a.offset)||a.offset!==partOffset(t)||!await canReceivePart(ctx,t))return null
   const sizeBytes=Math.min(UPLOAD_PART_BYTES,t.sizeBytes-a.offset)
   await ctx.db.patch(t._id,{state:'receiving',leaseUntil:Date.now()+LARGE_TICKET_MS})
-  return {sizeBytes,totalBytes:t.sizeBytes,parts:sizeBytes===0?t.parts:[]}
+  return {sizeBytes,totalBytes:t.sizeBytes,sha256:t.sha256,parts:sizeBytes===0?t.parts:[]}
+ }})
+export const resetCorruptUploadParts=internalMutation({
+ args:{ticket:v.string()},returns:v.boolean(),
+ handler:async(ctx,a)=>{
+  const t=await ctx.db.query('documentUploadTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique()
+  if(!t||t.parts===undefined||t.state!=='receiving'||(t.leaseUntil??0)<=Date.now()||partOffset(t)!==t.sizeBytes||!await canReceivePart(ctx,t))return false
+  await clearUploadParts(ctx,t)
+  await ctx.db.patch(t._id,{parts:[],state:'ready',leaseUntil:undefined,expiresAt:Date.now()+STORED_RECEIPT_MS})
+  return true
  }})
 export const recordUploadPart=internalMutation({
  args:{ticket:v.string(),offset:v.number(),storageId:v.id('_storage')},returns:v.boolean(),
