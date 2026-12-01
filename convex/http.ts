@@ -47,20 +47,21 @@ http.route({path:'/adc/storage/upload',method:'POST',handler:httpAction(async(ct
     stored=await ctx.runMutation(internal.documents.recordUploadPart,{ticket,offset,storageId})
    }else{
     // Rebuild the final PDF from bounded parts. Native metadata verifies the original full SHA-256 before registration.
-    if(claim.totalBytes>MAX_UPLOAD||claim.parts.length!==Math.ceil(claim.totalBytes/UPLOAD_PART_BYTES))return reply(400)
+    const restart=async()=>{
+     stored=await ctx.runMutation(internal.documents.resetCorruptUploadParts,{ticket})
+     return reply(stored?422:409)
+    }
+    if(claim.totalBytes>MAX_UPLOAD)return reply(400)
+    if(claim.parts.length!==Math.ceil(claim.totalBytes/UPLOAD_PART_BYTES))return await restart()
     const combined=new Uint8Array(claim.totalBytes);let written=0
     for(const id of claim.parts){
      const blob=await ctx.storage.get(id),length=Math.min(UPLOAD_PART_BYTES,combined.length-written)
-     if(!blob||blob.size!==length||length<=0)return reply(400)
+     if(!blob||blob.size!==length||length<=0)return await restart()
      combined.set(new Uint8Array(await blob.arrayBuffer()),written);written+=length
     }
-    if(written!==combined.length||!isPdf(combined))return reply(400)
+    if(written!==combined.length||!isPdf(combined))return await restart()
     const actual=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',combined)),b=>b.toString(16).padStart(2,'0')).join('')
-    if(actual!==claim.sha256){
-     // Terminal integrity mismatch: allow the same authenticated attempt to restart from zero.
-     stored=await ctx.runMutation(internal.documents.resetCorruptUploadParts,{ticket})
-     return reply(422)
-    }
+    if(actual!==claim.sha256)return await restart()
     const storageId=await ctx.storage.store(new Blob([combined],{type:'application/pdf'}))
     stored=await ctx.runMutation(internal.documents.recordLargeUpload,{ticket,storageId})
    }
