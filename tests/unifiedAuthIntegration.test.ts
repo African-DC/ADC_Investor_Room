@@ -786,3 +786,27 @@ it('uncertain administrator invitation delivery does not automatically replace a
  expect(mails).toHaveLength(1)
  expect((await post('sign-in/email-otp',{email,otp:code})).status).toBe(200)
 })
+
+it('one automatic OTP remains usable when the same administrator is invited to two rooms',async()=>{
+ const {t,post,mails}=setup(),email='multi-room@example.com'
+ const roomA=await t.mutation(internal.stagingCms.createRoom,{name:'A',organizationId:'multi-a',operatorId:'ops'})
+ const roomB=await t.mutation(internal.stagingCms.createRoom,{name:'B',organizationId:'multi-b',operatorId:'ops'})
+ const a=await t.mutation(internal.team.inviteInternal,{roomId:roomA,email,capabilities:['access:manage'],operatorId:'ops'})
+ const b=await t.mutation(internal.team.inviteInternal,{roomId:roomB,email:email.toUpperCase(),capabilities:['content:review'],operatorId:'ops'})
+ const row=async(id:string)=>(await t.run(ctx=>ctx.db.query('emailOutbox').withIndex('by_key',q=>q.eq('key','admin_invite:'+id)).unique()))!
+ const first=await row(a),second=await row(b)
+ await t.action(internal.outbox.deliver,{id:first._id})
+ await t.action(internal.outbox.deliver,{id:second._id})
+ expect(mails).toHaveLength(1)
+ expect((await row(a)).status).toBe('sent');expect((await row(b)).status).toBe('pending');expect((await row(b)).attempts).toBe(0)
+ const code=credentials(mails[0]).otp,signed=await post('sign-in/email-otp',{email,otp:code})
+ expect(signed.status).toBe(200)
+ const cookie=signed.headers.get('set-cookie')!.match(/(?:__Secure-)?better-auth\.session_token=[^;]+/)?.[0]
+ expect(cookie).toBeTruthy()
+ const session=await (await t.fetch('/api/auth/get-session',{headers:{cookie:cookie!,origin:site}})).json() as {user:{id:string};session:{id:string}}
+ const actor=t.withIdentity({subject:session.user.id,sessionId:session.session.id})
+ expect(await actor.mutation(api.team.claim,{})).toEqual({claimed:2})
+ expect((await t.run(ctx=>ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',session.user.id).eq('roomId',roomA)).unique()))?.capabilities).toEqual(['access:manage'])
+ expect((await t.run(ctx=>ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',session.user.id).eq('roomId',roomB)).unique()))?.capabilities).toEqual(['content:review'])
+ expect((await actor.query(api.adminPanels.bootstrap,{})).kind).toBe('mfa')
+})
