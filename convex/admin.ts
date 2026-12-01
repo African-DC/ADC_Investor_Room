@@ -101,21 +101,40 @@ export const documentPage=query({
  }
 })
 
+const applicantGrant=v.object({id:v.id('accessGrants'),capability:v.string(),resourceId:v.union(v.string(),v.null()),effect:v.union(v.literal('allow'),v.literal('deny')),startsAt:v.union(v.number(),v.null()),expiresAt:v.union(v.number(),v.null()),revokedAt:v.union(v.number(),v.null())})
+const applicantItem=v.object({id:v.id('investorProfiles'),name:v.string(),email:v.string(),organization:v.string(),grants:v.array(applicantGrant),grantsUnavailable:v.boolean()})
+async function applicantItems(ctx:QueryCtx,roomId:Id<'rooms'>,links:Doc<'roomApplicants'>[],canManage:boolean,search=''){
+ const items=[]
+ for(const link of links){
+  if(link.roomId!==roomId)continue
+  const p=await ctx.db.get(link.profileId)
+  if(!p||search&&!normalizeTitle(p.name+' '+p.email+' '+(p.organization??'')).includes(search))continue
+  const grants=canManage?await ctx.db.query('accessGrants').withIndex('by_user_room',q=>q.eq('authUserId',p.authUserId).eq('roomId',roomId)).take(201):[]
+  const grantsUnavailable=!canManage||grants.length>200
+  items.push({id:p._id,name:p.name,email:p.email,organization:p.organization??'',grantsUnavailable,grants:grantsUnavailable?[]:grants.map(g=>({id:g._id,capability:g.capability,resourceId:g.resourceId??null,effect:g.effect,startsAt:g.startsAt??null,expiresAt:g.expiresAt??null,revokedAt:g.revokedAt??null}))})
+ }
+ return items
+}
+export const applicantPage=query({
+ args:{roomId:v.id('rooms'),cursor:v.union(v.string(),v.null()),search:v.optional(v.string())},
+ returns:v.object({items:v.array(applicantItem),cursor:v.union(v.string(),v.null()),done:v.boolean()}),
+ handler:async(ctx,a)=>{
+  const {membership}=await admin(ctx,a.roomId)
+  if(!membership.capabilities.includes('investors:read')&&!membership.capabilities.includes('access:manage'))throw Error('Unauthorized')
+  if(a.cursor!==null&&(!a.cursor||a.cursor.length>8192)||a.search!==undefined&&a.search.length>180)throw Error('Invalid filters')
+  const page=await ctx.db.query('roomApplicants').withIndex('by_room',q=>q.eq('roomId',a.roomId)).order('desc').paginate({cursor:a.cursor,numItems:25})
+  return {items:await applicantItems(ctx,a.roomId,page.page,membership.capabilities.includes('access:manage'),normalizeTitle(a.search??'')),cursor:page.isDone?null:page.continueCursor,done:page.isDone}
+ }
+})
 export async function readDashboard(ctx:QueryCtx,a:{roomId:Id<'rooms'>},actor:Awaited<ReturnType<typeof admin>>){
  const {user,membership}=actor
  const room=await ctx.db.get(a.roomId)
  if(!room)throw new Error('Unavailable')
  const capabilities=membership.capabilities
- const applicants=[]
- if(capabilities.includes('investors:read')||capabilities.includes('access:manage')){
-  const links=await ctx.db.query('roomApplicants').withIndex('by_room',q=>q.eq('roomId',a.roomId)).take(101)
-  if(links.length>100)throw new Error('Pagination required')
-  for(const link of links){const p=await ctx.db.get(link.profileId);if(!p)continue
-   const grants=capabilities.includes('access:manage')?await ctx.db.query('accessGrants').withIndex('by_user_room',q=>q.eq('authUserId',p.authUserId).eq('roomId',a.roomId)).take(201):[]
-   if(grants.length>200)throw new Error('Access review required')
-   applicants.push({id:p._id,name:p.name,email:p.email,organization:p.organization??'',grants:grants.map(g=>({id:g._id,capability:g.capability,resourceId:g.resourceId??null,effect:g.effect,startsAt:g.startsAt??null,expiresAt:g.expiresAt??null,revokedAt:g.revokedAt??null}))})
-  }
- }
+ const canList=capabilities.includes('investors:read')||capabilities.includes('access:manage')
+ const links=canList?await ctx.db.query('roomApplicants').withIndex('by_room',q=>q.eq('roomId',a.roomId)).order('desc').take(26):[]
+ const applicants=await applicantItems(ctx,a.roomId,links.slice(0,25),capabilities.includes('access:manage'))
+ const applicantsTruncated=links.length>25
  const reviewers:{id:string;name:string;self:boolean}[]=[]
  if(capabilities.includes('content:edit')||capabilities.includes('content:review')){
   const members=await ctx.db.query('stagingAdminMemberships').withIndex('by_room',q=>q.eq('roomId',a.roomId)).take(101)
@@ -140,7 +159,7 @@ export async function readDashboard(ctx:QueryCtx,a:{roomId:Id<'rooms'>},actor:Aw
   for(const document of rows.slice(0,100))documents.push(await adminDocumentItem(ctx,document,user._id))
  }
  const images=await imagesFor(ctx,room._id,sections.flatMap(s=>s.latest?[...imageIdsIn(s.latest.blocksFr),...imageIdsIn(s.latest.blocksEn)]:[]))
- return {room:{id:room._id,name:room.name,description:room.description??'',status:room.status},capabilities,applicants,sections,documents,documentsTruncated,images,reviewers}
+ return {room:{id:room._id,name:room.name,description:room.description??'',status:room.status},capabilities,applicants,applicantsTruncated,sections,documents,documentsTruncated,images,reviewers}
 }
 // Administrative read-only preview. Never impersonates a real investor or grants access.
 const previewDocumentItem=v.object({id:v.id('documents'),titleFr:v.string(),titleEn:v.string(),category:v.string(),version:v.number(),sizeBytes:v.number(),download:v.literal(false)})
