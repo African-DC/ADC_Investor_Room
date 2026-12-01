@@ -79,6 +79,30 @@ it('a verified invited account claims exact room rights and completes session-bo
  const other=t.withIdentity({subject:session.user.id,sessionId:'other-fixture-session'})
  await expect(other.query(api.admin.sessionCheck,{roomId})).rejects.toThrow()
  expect((await actor.mutation(api.team.claim,{})).claimed).toBe(0)
+ // Review delivery: private app path, never a direct storage URL, and a
+ // session-bound one-use ticket checked again when the bytes are requested.
+ vi.stubEnv('ADC_CONVEX_PORTAL_ENABLED','true');vi.stubEnv('ADC_CONVEX_DOCUMENTS_ENABLED','true')
+ const deliverySecret='fixture-delivery-secret-at-least-32-characters';vi.stubEnv('ADC_DOCUMENT_DELIVERY_SECRET',deliverySecret)
+ const bytes=new TextEncoder().encode('%PDF-1.4 synthetic review fixture')
+ const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('')
+ const storageId=await t.run(ctx=>ctx.storage.store(new Blob([bytes],{type:'application/pdf'})))
+ const documentId=await t.mutation(internal.documents.registerDraft,{roomId,titleFr:'Fixture',titleEn:'Fixture',category:'other',storageId,sha256:digest,sizeBytes:bytes.length,operatorId:'fixture-uploader'})
+ const args={roomId,documentId,deliverySecret,ticket:'a'.repeat(64)}
+ expect(await actor.query(api.documents.reviewUrl,{roomId,documentId})).toBe('/api/documents/file?review=1&roomId='+roomId+'&documentId='+documentId)
+ await expect(other.mutation(api.documents.authorizeReviewDelivery,args)).rejects.toThrow()
+ expect(await actor.mutation(api.documents.authorizeReviewDelivery,{...args,deliverySecret:'wrong'})).toBeNull()
+ expect(await actor.mutation(api.documents.authorizeDelivery,{...args,download:false})).toBeNull()
+ const anotherRoom=await t.mutation(internal.stagingCms.createRoom,{name:'Another fixture',organizationId:'fixture-2',operatorId:'ops'})
+ await expect(actor.mutation(api.documents.authorizeReviewDelivery,{...args,roomId:anotherRoom})).rejects.toThrow()
+ expect(await actor.mutation(api.documents.authorizeReviewDelivery,args)).toEqual({sha256:digest,sizeBytes:bytes.length,mime:'application/pdf'})
+ expect(await actor.mutation(api.documents.authorizeReviewDelivery,args)).toBeNull()
+ const read=()=>t.fetch('/adc/storage/read',{method:'POST',headers:{authorization:'Bearer '+deliverySecret,'x-adc-ticket':args.ticket}})
+ const response=await read();expect(response.status).toBe(200);expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes)
+ expect((await read()).status).toBe(404)
+ expect(await actor.mutation(api.documents.authorizeReviewDelivery,args)).not.toBeNull()
+ await actor.mutation(api.mfa.endSession,{})
+ expect((await read()).status).toBe(404)
+ expect((await read()).status).toBe(404)
 })
 
 it('authorized admin updates an existing member without re-invitation, preserves unrelated rights and rejects unauthorized changes',async()=>{
