@@ -8,8 +8,8 @@ export function hasAdminCapability(membership:Pick<Doc<'stagingAdminMemberships'
 
 /** Archived or missing rooms never authorize administration. Archive fences invalidate old invitations even after reopening. */
 export function isAdminRoomOpen(room:Doc<'rooms'>|null):room is Doc<'rooms'>{return !!room&&room.status!=='archived'}
-export function invitationRoomOpen(room:Doc<'rooms'>|null,invite:Pick<Doc<'adminInvites'>,'roomId'|'createdAt'>):boolean{
- return isAdminRoomOpen(room)&&room._id===invite.roomId&&(room.adminInvitesInvalidBefore===undefined||invite.createdAt>room.adminInvitesInvalidBefore)
+export function invitationRoomOpen(room:Doc<'rooms'>|null,invite:Pick<Doc<'adminInvites'>,'roomId'|'roomEpoch'>):boolean{
+ return isAdminRoomOpen(room)&&room._id===invite.roomId&&(room.adminInvitationEpoch??0)===(invite.roomEpoch??0)
 }
 
 /** Scope cancellation by exact normalized email and room. Refuse an oversized legacy backlog rather than partially revoke. */
