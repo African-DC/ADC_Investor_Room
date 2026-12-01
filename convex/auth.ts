@@ -4,11 +4,19 @@ import { createClient } from '@convex-dev/better-auth'
 import type { GenericCtx } from '@convex-dev/better-auth'
 import { convex } from '@convex-dev/better-auth/plugins'
 import { components } from './_generated/api'
+import type { QueryCtx,MutationCtx } from './_generated/server'
 import type { DataModel } from './_generated/dataModel'
 import authConfig from './auth.config'
 import { magicLinkEmail,unifiedLoginEmail } from './lib/emailTemplate'
 import {emailChallengeLink,loginDestination} from '../src/features/access/emailChallenge'
 export const authComponent=createClient<DataModel>(components.betterAuth)
+/** Server-only check for session-bound credentials consumed without a browser JWT. */
+export async function hasLiveVerifiedSession(ctx:QueryCtx|MutationCtx,userId:string,sessionId:string){
+ const session=await ctx.runQuery(components.betterAuth.adapter.findOne,{model:'session',where:[{field:'_id',value:sessionId}]})
+ if(!session||session.userId!==userId||typeof session.expiresAt!=='number'||!Number.isFinite(session.expiresAt)||session.expiresAt<=Date.now())return false
+ const user=await authComponent.getAnyUserById(ctx,userId)
+ return user?.emailVerified===true
+}
 function required(name:string){const value=process.env[name];if(!value)throw new Error('Authentication configuration missing');return value}
 function seconds(name:string,fallback:number,min:number,max:number){const raw=Number(process.env[name]);return Number.isFinite(raw)&&raw>=min&&raw<=max?Math.floor(raw):fallback}
 export const createAuth=(ctx:GenericCtx<DataModel>,captureMagicLink?:(email:string,link:string)=>Promise<void>,captureOtp?:(email:string,otp:string)=>Promise<void>)=>{
