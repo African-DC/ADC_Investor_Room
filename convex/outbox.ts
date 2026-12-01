@@ -14,6 +14,8 @@ import { permits } from './lib/roomPolicy'
 import { transactionalEmail,unifiedLoginEmail } from './lib/emailTemplate'
 import {emailChallengeLink} from '../src/features/access/emailChallenge'
 const BACKOFF=[60_000,300_000,1_800_000,7_200_000,21_600_000],MAX_ATTEMPTS=BACKOFF.length+1
+const LEASE_MS=15*60_000
+const cycleAttempts=(row:Doc<'emailOutbox'>)=>row.attempts-(row.retryBase??0)
 type Kind='request_received'|'new_request'|'access_granted'|'document_published'|'qa_answer'|'admin_invite'|'investor_invite'
 const site=()=>process.env.SITE_URL??'https://dataroom.africandigitconsulting.com'
 function render(kind:Kind,vars:Record<string,string>){
@@ -122,6 +124,7 @@ export async function qaNoticeRecipient(ctx:MutationCtx,roomId:Id<'rooms'>,quest
 }
 export const claim=internalMutation({args:{id:v.id('emailOutbox')},handler:async(ctx,a)=>{
  const row=await ctx.db.get(a.id);if(!row||row.status!=='pending'||row.nextAttemptAt>Date.now()+1000)return null
+ if(cycleAttempts(row)>=MAX_ATTEMPTS){await ctx.db.patch(row._id,{status:'failed',lastError:'Limite de tentatives atteinte',inviteToken:undefined});return null}
  let content={subject:row.subject,html:row.html,text:row.text}
  if(row.kind==='access_granted'||row.kind==='request_received'||row.kind==='new_request'){
   content=render(row.kind,{})
@@ -145,10 +148,10 @@ export const claim=internalMutation({args:{id:v.id('emailOutbox')},handler:async
  }
  await ctx.db.patch(row._id,{...content,status:'sending',attempts:row.attempts+1,nextAttemptAt:Date.now()});return {key:row.key,to:row.to,kind:row.kind,...content,roomId:row.roomId,attempts:row.attempts+1,inviteToken:row.inviteToken}
 }})
-export const settle=internalMutation({args:{id:v.id('emailOutbox'),ok:v.boolean(),providerId:v.optional(v.string()),error:v.optional(v.string()),retryable:v.boolean(),attempt:v.optional(v.number())},handler:async(ctx,a)=>{
- const row=await ctx.db.get(a.id);if(!row||row.status!=='sending'||(a.attempt!==undefined&&a.attempt!==row.attempts))return
+export const settle=internalMutation({args:{id:v.id('emailOutbox'),ok:v.boolean(),providerId:v.optional(v.string()),error:v.optional(v.string()),retryable:v.boolean(),attempt:v.number()},handler:async(ctx,a)=>{
+ const row=await ctx.db.get(a.id);if(!row||row.status!=='sending'||a.attempt!==row.attempts)return
  if(a.ok){await ctx.db.patch(row._id,{status:'sent',sentAt:Date.now(),providerId:a.providerId,lastError:undefined,inviteToken:undefined});return}
- const again=a.retryable&&row.attempts<MAX_ATTEMPTS,delay=BACKOFF[Math.min(row.attempts-1,BACKOFF.length-1)]!
+ const count=cycleAttempts(row),again=a.retryable&&count<MAX_ATTEMPTS,delay=BACKOFF[Math.max(0,Math.min(count-1,BACKOFF.length-1))]!
  await ctx.db.patch(row._id,{status:again?'pending':'failed',inviteToken:again?row.inviteToken:undefined,lastError:(a.error??'Erreur inconnue').slice(0,300),nextAttemptAt:Date.now()+delay})
  if(again)await ctx.scheduler.runAfter(delay,internal.outbox.deliver,{id:row._id})
 }})
@@ -167,6 +170,12 @@ export const invitationForDelivery=internalQuery({args:{key:v.string(),to:v.stri
  const room=await ctx.db.get(invite.roomId);if(!room||room.status==='archived')return null
  return {expires:new Intl.DateTimeFormat('fr-FR',{dateStyle:'long',timeZone:'UTC'}).format(invite.expiresAt)}
 }})
+// A stale action cannot proceed after recovery or manual retry. This is a
+// last-moment fence, not an atomic transaction with the external provider.
+export const ownsAttempt=internalMutation({args:{id:v.id('emailOutbox'),attempt:v.number()},returns:v.boolean(),handler:async(ctx,a)=>{
+ const row=await ctx.db.get(a.id)
+ return !!row&&row.status==='sending'&&row.attempts===a.attempt&&row.nextAttemptAt+LEASE_MS>Date.now()
+}})
 export const deliver=internalAction({args:{id:v.id('emailOutbox')},handler:async(ctx,a)=>{
  const job=await ctx.runMutation(internal.outbox.claim,{id:a.id});if(!job)return
  const key=process.env.RESEND_API_KEY,from=process.env.MAIL_FROM
@@ -179,6 +188,7 @@ export const deliver=internalAction({args:{id:v.id('emailOutbox')},handler:async
    content={subject:'Invitation privée — ADC Investor Room',...transactionalEmail(site(),{kicker:'INVITATION · INVESTISSEURS',title:'Votre invitation privée.',lead:'African Digit Consulting vous invite à consulter un espace privé. Connectez-vous avec la même adresse e-mail. Votre lien expire le '+details.until+'.',cta:{label:'Accepter l’invitation',path:'/invite#'+job.inviteToken},note:'Lien personnel, réservé à votre adresse. Ne le transférez pas.'})}
   }
   if(job.kind==='admin_invite'){
+   if(!await ctx.runMutation(internal.outbox.ownsAttempt,{id:a.id,attempt:job.attempts}))return
    const invite=await ctx.runQuery(internal.outbox.invitationForDelivery,{key:job.key,to:job.to,roomId:job.roomId})
    if(!invite){await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Invitation inactive',retryable:false});return}
    let captured=''
@@ -189,17 +199,27 @@ export const deliver=internalAction({args:{id:v.id('emailOutbox')},handler:async
    // Fresh token per attempt: provider idempotency is per attempt, no token persisted in outbox.
    deliveryKey=job.key+':'+job.attempts
   }
+  if(job.kind==='admin_invite'||job.kind==='investor_invite'){
+   const args={key:job.key,to:job.to,roomId:job.roomId}
+   const active=job.kind==='admin_invite'?await ctx.runQuery(internal.outbox.invitationForDelivery,args):await ctx.runQuery(internal.outbox.investorInvitationForDelivery,args)
+   if(!active){await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Invitation inactive',retryable:false});return}
+  }
+  if(!await ctx.runMutation(internal.outbox.ownsAttempt,{id:a.id,attempt:job.attempts}))return
   const res=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json','Idempotency-Key':deliveryKey.slice(0,256)},body:JSON.stringify({from,to:[job.to],...content}),signal:AbortSignal.timeout(10000)})
   if(res.ok){const body=await res.json().catch(()=>({}))as {id?:string};await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:true,providerId:body.id,retryable:false});return}
   // Provider response bodies may echo personal data or credentials; retain only the status.
-  await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Resend '+res.status,retryable:res.status===429||res.status>=500})
- }catch{await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Service de connexion ou d’envoi indisponible',retryable:true})}
+  await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:job.kind==='admin_invite'&&res.status>=500?'Envoi incertain (Resend '+res.status+') : vérifier avant une nouvelle invitation':'Resend '+res.status,retryable:res.status===429||(job.kind!=='admin_invite'&&res.status>=500)})
+ }catch{await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:job.kind==='admin_invite'?'Envoi incertain : vérifier avant une nouvelle invitation':'Service de connexion ou d’envoi indisponible',retryable:job.kind!=='admin_invite'})}
 }})
 /** Safety net: re-schedules due pending rows and recovers rows stuck in "sending" (worker crash). */
 export const sweep=internalMutation({args:{},handler:async ctx=>{
  const now=Date.now();let n=0
  for(const r of await ctx.db.query('emailOutbox').withIndex('by_status_next',q=>q.eq('status','pending').lte('nextAttemptAt',now)).take(50)){await ctx.scheduler.runAfter(0,internal.outbox.deliver,{id:r._id});n++}
- for(const r of await ctx.db.query('emailOutbox') .withIndex('by_status_next',q=>q.eq('status','sending').lt('nextAttemptAt',now-15*60_000)).take(50)){await ctx.db.patch(r._id,{status:'pending',nextAttemptAt:now});await ctx.scheduler.runAfter(0,internal.outbox.deliver,{id:r._id});n++}
+ for(const r of await ctx.db.query('emailOutbox') .withIndex('by_status_next',q=>q.eq('status','sending').lt('nextAttemptAt',now-LEASE_MS)).take(50)){
+  // An admin code may already have reached the recipient. Never rotate it automatically after an uncertain delivery.
+  if(r.kind==='admin_invite'||cycleAttempts(r)>=MAX_ATTEMPTS){await ctx.db.patch(r._id,{status:'failed',lastError:r.kind==='admin_invite'?'Envoi incertain : vérifier avant une nouvelle invitation':'Limite de tentatives atteinte',inviteToken:undefined});n++;continue}
+  await ctx.db.patch(r._id,{status:'pending',nextAttemptAt:now});await ctx.scheduler.runAfter(0,internal.outbox.deliver,{id:r._id});n++
+ }
  return n
 }})
 export const forRoom=internalQuery({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>ctx.db.query('emailOutbox').withIndex('by_room',q=>q.eq('roomId',a.roomId)).order('desc').take(100)})
@@ -217,9 +237,16 @@ export async function readEmails(ctx:QueryCtx,a:{roomId:Id<'rooms'>}){
  return (await ctx.db.query('emailOutbox').withIndex('by_room',q=>q.eq('roomId',a.roomId)).order('desc').take(100)).map(emailRow)
 }
 export const list=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>{await admin(ctx,a.roomId,'access:manage');return readEmails(ctx,a)}})
+// A manual retry starts a new budget, not a new attempt sequence. An old
+// action's settlement or provider idempotency key can never match a new attempt.
+export async function restartFailed(ctx:MutationCtx,row:Doc<'emailOutbox'>){
+ if(row.status!=='failed'||(row.kind==='investor_invite'&&!row.inviteToken))throw Error('Unavailable')
+ await ctx.db.patch(row._id,{status:'pending',retryBase:row.attempts,nextAttemptAt:Date.now(),lastError:undefined})
+ await ctx.scheduler.runAfter(0,internal.outbox.deliver,{id:row._id})
+}
 export const retry=mutation({args:{roomId:v.id('rooms'),id:v.id('emailOutbox')},handler:async(ctx,a)=>{
  const {user}=await admin(ctx,a.roomId,'access:manage');const r=await ctx.db.get(a.id);if(!r||r.roomId!==a.roomId||r.status!=='failed')throw new Error('Unavailable')
- await ctx.db.patch(r._id,{status:'pending',attempts:0,nextAttemptAt:Date.now(),lastError:undefined});await ctx.scheduler.runAfter(0,internal.outbox.deliver,{id:r._id})
+ await restartFailed(ctx,r)
  await ctx.db.insert('auditLogs',{actorId:user._id,event:'email.retry',resourceId:r._id,at:Date.now()});return {ok:true}
 }})
 /** Operator smoke test (CLI only): queues one real notification through the normal pipeline. */
