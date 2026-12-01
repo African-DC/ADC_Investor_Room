@@ -15,6 +15,10 @@ import { transactionalEmail,unifiedLoginEmail } from './lib/emailTemplate'
 import {emailChallengeLink} from '../src/features/access/emailChallenge'
 const BACKOFF=[60_000,300_000,1_800_000,7_200_000,21_600_000],MAX_ATTEMPTS=BACKOFF.length+1
 const LEASE_MS=15*60_000
+// Better Auth sign-in OTP is per email, not per room. Keep the code hashed in
+// Better Auth only. The initial window covers an interrupted action (10 min)
+// plus the 10-minute code lifetime, with a conservative margin.
+const OTP_CRASH_WINDOW_MS=25*60_000,OTP_SETTLED_WINDOW_MS=11*60_000
 const cycleAttempts=(row:Doc<'emailOutbox'>)=>row.attempts-(row.retryBase??0)
 type Kind='request_received'|'new_request'|'access_granted'|'document_published'|'qa_answer'|'admin_invite'|'investor_invite'
 const site=()=>process.env.SITE_URL??'https://dataroom.africandigitconsulting.com'
@@ -146,10 +150,29 @@ export const claim=internalMutation({args:{id:v.id('emailOutbox')},handler:async
   content=render('qa_answer',{})
   if(!recipient||recipient.email!==row.to){await ctx.db.patch(row._id,{...content,status:'failed',lastError:'Accès Q&A indisponible',inviteToken:undefined});return null}
  }
+ if(row.kind==='admin_invite'){
+  const now=Date.now(),window=await ctx.db.query('adminInviteOtpWindows').withIndex('by_email',q=>q.eq('email',row.to)).unique()
+  if(window&&window.holdUntil>now){
+   // Deferral is not a delivery attempt; keep the retry budget intact.
+   await ctx.db.patch(row._id,{nextAttemptAt:window.holdUntil})
+   await ctx.scheduler.runAfter(window.holdUntil-now,internal.outbox.deliver,{id:row._id})
+   return null
+  }
+  const reservation={email:row.to,ownerId:row._id,attempt:row.attempts+1,holdUntil:now+OTP_CRASH_WINDOW_MS}
+  if(window)await ctx.db.patch(window._id,reservation)
+  else await ctx.db.insert('adminInviteOtpWindows',reservation)
+ }
  await ctx.db.patch(row._id,{...content,status:'sending',attempts:row.attempts+1,nextAttemptAt:Date.now()});return {key:row.key,to:row.to,kind:row.kind,...content,roomId:row.roomId,attempts:row.attempts+1,inviteToken:row.inviteToken}
 }})
-export const settle=internalMutation({args:{id:v.id('emailOutbox'),ok:v.boolean(),providerId:v.optional(v.string()),error:v.optional(v.string()),retryable:v.boolean(),attempt:v.number()},handler:async(ctx,a)=>{
+export const settle=internalMutation({args:{id:v.id('emailOutbox'),ok:v.boolean(),providerId:v.optional(v.string()),error:v.optional(v.string()),retryable:v.boolean(),attempt:v.number(),otpNotIssued:v.optional(v.boolean())},handler:async(ctx,a)=>{
  const row=await ctx.db.get(a.id);if(!row||row.status!=='sending'||a.attempt!==row.attempts)return
+ if(row.kind==='admin_invite'){
+  const window=await ctx.db.query('adminInviteOtpWindows').withIndex('by_email',q=>q.eq('email',row.to)).unique()
+  if(window&&window.ownerId===row._id&&window.attempt===a.attempt){
+   if(a.otpNotIssued&&!a.ok)await ctx.db.delete(window._id)
+   else await ctx.db.patch(window._id,{holdUntil:Date.now()+OTP_SETTLED_WINDOW_MS})
+  }
+ }
  if(a.ok){await ctx.db.patch(row._id,{status:'sent',sentAt:Date.now(),providerId:a.providerId,lastError:undefined,inviteToken:undefined});return}
  const count=cycleAttempts(row),again=a.retryable&&count<MAX_ATTEMPTS,delay=BACKOFF[Math.max(0,Math.min(count-1,BACKOFF.length-1))]!
  await ctx.db.patch(row._id,{status:again?'pending':'failed',inviteToken:again?row.inviteToken:undefined,lastError:(a.error??'Erreur inconnue').slice(0,300),nextAttemptAt:Date.now()+delay})
@@ -174,12 +197,15 @@ export const invitationForDelivery=internalQuery({args:{key:v.string(),to:v.stri
 // last-moment fence, not an atomic transaction with the external provider.
 export const ownsAttempt=internalMutation({args:{id:v.id('emailOutbox'),attempt:v.number()},returns:v.boolean(),handler:async(ctx,a)=>{
  const row=await ctx.db.get(a.id)
- return !!row&&row.status==='sending'&&row.attempts===a.attempt&&row.nextAttemptAt+LEASE_MS>Date.now()
+ if(!row||row.status!=='sending'||row.attempts!==a.attempt||row.nextAttemptAt+LEASE_MS<=Date.now())return false
+ if(row.kind!=='admin_invite')return true
+ const window=await ctx.db.query('adminInviteOtpWindows').withIndex('by_email',q=>q.eq('email',row.to)).unique()
+ return !!window&&window.ownerId===row._id&&window.attempt===a.attempt&&window.holdUntil>Date.now()
 }})
 export const deliver=internalAction({args:{id:v.id('emailOutbox')},handler:async(ctx,a)=>{
  const job=await ctx.runMutation(internal.outbox.claim,{id:a.id});if(!job)return
  const key=process.env.RESEND_API_KEY,from=process.env.MAIL_FROM
- if(!key||!from){await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Service e-mail non configuré',retryable:true});return}
+ if(!key||!from){await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Service e-mail non configuré',retryable:true,otpNotIssued:true});return}
  try{
   let content={subject:job.subject,html:job.html,text:job.text},deliveryKey=job.key
   if(job.kind==='investor_invite'){
@@ -190,7 +216,7 @@ export const deliver=internalAction({args:{id:v.id('emailOutbox')},handler:async
   if(job.kind==='admin_invite'){
    if(!await ctx.runMutation(internal.outbox.ownsAttempt,{id:a.id,attempt:job.attempts}))return
    const invite=await ctx.runQuery(internal.outbox.invitationForDelivery,{key:job.key,to:job.to,roomId:job.roomId})
-   if(!invite){await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Invitation inactive',retryable:false});return}
+   if(!invite){await ctx.runMutation(internal.outbox.settle,{id:a.id,attempt:job.attempts,ok:false,error:'Invitation inactive',retryable:false,otpNotIssued:true});return}
    let captured=''
    const auth=createAuth(ctx,undefined,async(email,otp)=>{if(email!==job.to)throw Error('Unexpected recipient');captured=otp})
    await auth.api.sendVerificationOTP({body:{email:job.to,type:'sign-in'},headers:new Headers({origin:site()})})
@@ -214,6 +240,7 @@ export const deliver=internalAction({args:{id:v.id('emailOutbox')},handler:async
 /** Safety net: re-schedules due pending rows and recovers rows stuck in "sending" (worker crash). */
 export const sweep=internalMutation({args:{},handler:async ctx=>{
  const now=Date.now();let n=0
+ for(const window of await ctx.db.query('adminInviteOtpWindows').withIndex('by_hold_until',q=>q.lte('holdUntil',now)).take(50))await ctx.db.delete(window._id)
  for(const r of await ctx.db.query('emailOutbox').withIndex('by_status_next',q=>q.eq('status','pending').lte('nextAttemptAt',now)).take(50)){await ctx.scheduler.runAfter(0,internal.outbox.deliver,{id:r._id});n++}
  for(const r of await ctx.db.query('emailOutbox') .withIndex('by_status_next',q=>q.eq('status','sending').lt('nextAttemptAt',now-LEASE_MS)).take(50)){
   // An admin code may already have reached the recipient. Never rotate it automatically after an uncertain delivery.
