@@ -11,7 +11,7 @@ import { authComponent,createAuth } from './auth'
 import { admin } from './admin'
 import { grantsFor,acceptance } from './portal'
 import { permits } from './lib/roomPolicy'
-import {invitationRoomOpen} from './lib/adminPolicy'
+import {invitationRoomOpen,roomCredentialOpen} from './lib/adminPolicy'
 import { transactionalEmail,unifiedLoginEmail } from './lib/emailTemplate'
 import {emailChallengeLink} from '../src/features/access/emailChallenge'
 const BACKOFF=[60_000,300_000,1_800_000,7_200_000,21_600_000],MAX_ATTEMPTS=BACKOFF.length+1
@@ -186,7 +186,7 @@ export const investorInvitationForDelivery=internalQuery({args:{key:v.string(),t
  if(!a.key.startsWith('investor_invite:'))return null
  const id=ctx.db.normalizeId('accessLinks',a.key.slice('investor_invite:'.length)),link=id?await ctx.db.get(id):null
  if(!link||link.roomId!==a.roomId||link.email!==a.to||link.revokedAt!==undefined||link.expiresAt<=Date.now()||link.uses>=link.maxUses)return null
- const room=await ctx.db.get(link.roomId);if(!room||room.status==='archived')return null
+ const room=await ctx.db.get(link.roomId);if(!roomCredentialOpen(room,link))return null
  return {until:new Intl.DateTimeFormat('fr-FR',{dateStyle:'long',timeZone:'UTC'}).format(link.expiresAt)}
 }})
 export const invitationForDelivery=internalQuery({args:{key:v.string(),to:v.string(),roomId:v.optional(v.id('rooms'))},handler:async(ctx,a)=>{
