@@ -144,6 +144,24 @@ it('a verified invited account claims exact room rights and completes session-bo
  const readNext=()=>t.fetch('/adc/storage/read',{method:'POST',headers:{authorization:'Bearer '+deliverySecret,'x-adc-ticket':nextArgs.ticket}})
  expect((await readNext()).status).toBe(404)
  expect((await readNext()).status).toBe(404)
+ // A second independent real session can verify via a recovery code.
+ const secondEmail=await post('email-otp/send-verification-otp',{email,type:'sign-in'})
+ expect(secondEmail.status).toBe(200)
+ const secondSigned=await post('sign-in/email-otp',{email,otp:credentials(mails[mails.length-1]).otp})
+ expect(secondSigned.status).toBe(200)
+ const secondCookie=secondSigned.headers.get('set-cookie')!.match(/(?:__Secure-)?better-auth\.session_token=[^;]+/)?.[0]
+ const secondSession=await (await t.fetch('/api/auth/get-session',{headers:{cookie:secondCookie!,origin:site}})).json() as {user:{id:string};session:{id:string}}
+ const secondActor=t.withIdentity({subject:secondSession.user.id,sessionId:secondSession.session.id})
+ // Retrieve a fresh TOTP step without reusing the previous step.
+ const nextStep=await totpAt(enrollment!.secret,Date.now()+30000)
+ expect((await secondActor.action(api.mfa.verify,{code:nextStep})).ok).toBe(true)
+ const revokedArgs={...args,ticket:'e'.repeat(64)}
+ expect(await secondActor.mutation(api.documents.authorizeReviewDelivery,revokedArgs)).not.toBeNull()
+ const signout=await t.fetch('/api/auth/sign-out',{method:'POST',headers:{cookie:secondCookie!,origin:site,'content-type':'application/json'},body:'{}'})
+ expect(signout.status).toBe(200)
+ // The MFA proof remains in storage, but the real auth session no longer exists.
+ expect(await t.run(ctx=>ctx.db.query('adminMfaProofs').withIndex('by_session',q=>q.eq('sessionId',secondSession.session.id)).unique())).not.toBeNull()
+ expect((await t.fetch('/adc/storage/read',{method:'POST',headers:{authorization:'Bearer '+deliverySecret,'x-adc-ticket':revokedArgs.ticket}})).status).toBe(404)
 })
 
 it('authorized admin updates an existing member without re-invitation, preserves unrelated rights and rejects unauthorized changes',async()=>{
