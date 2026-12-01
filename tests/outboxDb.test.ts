@@ -6,6 +6,12 @@ import {internal} from '../convex/_generated/api'
 import {enqueue,readEmailPage} from '../convex/outbox'
 import {api} from '../convex/_generated/api'
 const modules=import.meta.glob(['../convex/**/*.*s','!../convex/**/*.test.ts'])
+// Transport-only tests use the explicitly authorized staging smoke path. Authorization
+// for normal notices is exercised with actual Better Auth in unifiedAuthIntegration.
+async function smokeRoom(t:ReturnType<typeof convexTest<typeof schema>>){
+ vi.stubEnv('ADC_STAGING_CMS','true');vi.stubEnv('ADC_STAGING_ADMIN_UI','true')
+ return t.mutation(internal.stagingCms.createRoom,{name:'Fixture',organizationId:'transport',operatorId:'ops'})
+}
 beforeEach(()=>{vi.useFakeTimers()});afterEach(()=>{vi.useRealTimers();vi.unstubAllEnvs();vi.unstubAllGlobals()})
 it('enqueues once per key and never reports sent without provider acceptance',async()=>{
  const t=convexTest(schema,modules)
@@ -22,23 +28,24 @@ it('retries transient failures with backoff, fails permanently on client errors,
  const responses=[new Response('busy',{status:503}),new Response(JSON.stringify({id:'em_1'}),{status:200})]
  vi.stubGlobal('fetch',async(_u:string,init:{headers:Record<string,string>})=>{calls.push({headers:init.headers});return responses.shift()!})
  const t=convexTest(schema,modules)
- const id=(await t.run(ctx=>enqueue(ctx,{key:'retry-me',kind:'request_received',to:'a@b.co',vars:{name:'Fixture'}})))!
+ const roomId=await smokeRoom(t),id=(await t.mutation(internal.outbox.smokeTest,{roomId,to:'a@b.co'}))!
+ const key=(await t.run(ctx=>ctx.db.get(id)))!.key
  await t.action(internal.outbox.deliver,{id})
  let r=(await t.run(ctx=>ctx.db.get(id)))!;expect(r.status).toBe('pending');expect(r.lastError).toContain('503');expect(r.attempts).toBe(1)
  vi.setSystemTime(Date.now()+61_000);await t.action(internal.outbox.deliver,{id})
  r=(await t.run(ctx=>ctx.db.get(id)))!;expect(r.status).toBe('sent');expect(r.providerId).toBe('em_1')
- expect(calls.every(c=>c.headers['Idempotency-Key']==='retry-me')).toBe(true)
+ expect(calls.every(c=>c.headers['Idempotency-Key']===key)).toBe(true)
  // already sent: a duplicate delivery does nothing
  await t.action(internal.outbox.deliver,{id});expect(calls).toHaveLength(2)
  // 4xx -> failed immediately with the reason
  responses.push(new Response('invalid from',{status:422}))
- const id2=(await t.run(ctx=>enqueue(ctx,{key:'bad',kind:'request_received',to:'a@b.co',vars:{name:'Fixture'}})))!
+ const id2=(await t.mutation(internal.outbox.smokeTest,{roomId,to:'a@b.co'}))!
  await t.action(internal.outbox.deliver,{id:id2})
  const r2=(await t.run(ctx=>ctx.db.get(id2)))!;expect(r2.status).toBe('failed');expect(r2.lastError).toContain('422')
 })
 it('marks missing configuration as pending (not sent) and recovers stuck rows',async()=>{
  const t=convexTest(schema,modules)
- const id=(await t.run(ctx=>enqueue(ctx,{key:'nocfg',kind:'request_received',to:'a@b.co',vars:{name:'Fixture'}})))!
+ const roomId=await smokeRoom(t),id=(await t.mutation(internal.outbox.smokeTest,{roomId,to:'a@b.co'}))!
  await t.action(internal.outbox.deliver,{id})
  const r=(await t.run(ctx=>ctx.db.get(id)))!;expect(r.status).toBe('pending');expect(r.lastError).toContain('non configuré')
  await t.run(ctx=>ctx.db.patch(id,{status:'sending',nextAttemptAt:Date.now()-20*60_000}))
@@ -62,7 +69,7 @@ it('repeating identical admin invitations preserves the receipt and enqueues onc
 
 it('recovers a crashed worker without letting a stale attempt overwrite a newer delivery',async()=>{
  const t=convexTest(schema,modules)
- const id=(await t.run(ctx=>enqueue(ctx,{key:'lease',kind:'request_received',to:'a@b.co',vars:{name:'Fixture'}})))!
+ const roomId=await smokeRoom(t),id=(await t.mutation(internal.outbox.smokeTest,{roomId,to:'a@b.co'}))!
  const first=await t.mutation(internal.outbox.claim,{id});expect(first?.attempts).toBe(1)
  vi.setSystemTime(Date.now()+16*60_000)
  await t.mutation(internal.outbox.sweep,{})
