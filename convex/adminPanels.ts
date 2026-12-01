@@ -35,7 +35,7 @@ export const bootstrap=query({args:{roomId:v.optional(v.id('rooms')),skipClaim:v
  if(!a.skipClaim&&(!mfa||!a.roomId)){
   const user=await authComponent.safeGetAuthUser(ctx)
   if(user?.emailVerified){
-   const invite=await activeInvites(ctx,user.email,Date.now()).first()
+   const [invite]=await activeInvites(ctx,user.email,Date.now())
    if(invite)return {kind:'claim' as const}
   }
  }
