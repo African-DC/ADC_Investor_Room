@@ -28,7 +28,7 @@ async function createInvite(ctx:MutationCtx,roomId:Id<'rooms'>,email:string,capa
  const existing=pending.find(prior=>invitationRoomOpen(room,prior)&&prior.expiresAt>now&&prior.capabilities.length===requested.length&&requested.every(c=>prior.capabilities.includes(c)))
  if(existing)return existing._id
  for(const prior of pending)await ctx.db.patch(prior._id,{revokedAt:now})
- const id=await ctx.db.insert('adminInvites',{email:e,roomId,capabilities:requested,invitedBy,createdAt:now,expiresAt:now+INVITE_TTL})
+ const id=await ctx.db.insert('adminInvites',{email:e,roomId,roomEpoch:room.adminInvitationEpoch??0,capabilities:requested,invitedBy,createdAt:now,expiresAt:now+INVITE_TTL})
  await ctx.db.insert('auditLogs',{actorId:invitedBy,event:'team.invited',resourceId:id,at:Date.now()})
  await enqueue(ctx,{key:'admin_invite:'+id,kind:'admin_invite',to:e,roomId,vars:{email:e,expires:new Intl.DateTimeFormat('fr-FR',{dateStyle:'long',timeZone:'UTC'}).format(Date.now()+INVITE_TTL)}})
  return id
