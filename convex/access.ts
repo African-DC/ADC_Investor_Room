@@ -9,7 +9,9 @@ import { admin } from './admin'
 import { identity } from './portal'
 import { sha256Hex } from './lib/totp'
 import { enqueue } from './outbox'
-import {roomCredentialOpen} from './lib/adminPolicy'
+import {roomCredentialOpen,canRestoreRoom} from './lib/adminPolicy'
+import {authComponent} from './auth'
+import {requireMfa} from './mfa'
 const capability=v.union(v.literal('room:read'),v.literal('section:read'),v.literal('document:read'),v.literal('document:download'))
 const target=v.object({capability,resourceId:v.optional(v.string())})
 type Target={capability:'room:read'|'section:read'|'document:read'|'document:download';resourceId?:string}
@@ -89,9 +91,45 @@ export const deleteGroup=mutation({args:{roomId:v.id('rooms'),groupId:v.id('inve
 export const setRoomStatus=mutation({args:{roomId:v.id('rooms'),status:v.union(v.literal('draft'),v.literal('published'),v.literal('archived'))},handler:async(ctx,a)=>{
  const {user,membership}=await admin(ctx,a.roomId,'content:review');const room=await ctx.db.get(a.roomId);if(!room)throw new Error('Unavailable')
  if((a.status==='archived'||room.status==='archived')&&!membership.capabilities.includes('access:manage'))throw Error('Unauthorized')
- if(room.status==='archived'&&a.status==='published')throw Error('Restore the room to draft first')
+ // Archived rooms are denied by admin(); restoration is only through restoreRoom.
  await ctx.db.patch(room._id,{status:a.status,...(a.status==='archived'?{adminInvitationEpoch:(room.adminInvitationEpoch??0)+1}:{})});await ctx.db.insert('auditLogs',{actorId:user._id,event:'room.'+a.status,resourceId:room._id,at:Date.now()});return {ok:true}
 }})
+/** Only lifecycle metadata, not archived contents, is available to recovery managers. */
+async function recoveryActor(ctx:QueryCtx|MutationCtx){
+ if(process.env.ADC_STAGING_ADMIN_UI!=='true'||process.env.ADC_STAGING_CMS!=='true')throw Error('Unavailable')
+ const user=await authComponent.safeGetAuthUser(ctx)
+ if(!user?.emailVerified)throw Error('Unauthorized')
+ await requireMfa(ctx,user._id)
+ return user
+}
+export const archivedRooms=query({
+ args:{},returns:v.array(v.object({id:v.id('rooms'),name:v.string(),epoch:v.number()})),
+ handler:async ctx=>{
+  const user=await recoveryActor(ctx)
+  const memberships=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',user._id)).take(101)
+  if(memberships.length>100)throw Error('Access review required')
+  const rooms:{id:Id<'rooms'>;name:string;epoch:number}[]=[]
+  for(const membership of memberships){
+   const room=await ctx.db.get(membership.roomId)
+   if(canRestoreRoom(membership,room,user._id))rooms.push({id:room._id,name:room.name,epoch:room.adminInvitationEpoch??0})
+  }
+  return rooms
+ }
+})
+/** Restore only to draft. The expected epoch fences stale UI requests and archive races. */
+export const restoreRoom=mutation({
+ args:{roomId:v.id('rooms'),expectedEpoch:v.number()},returns:v.object({ok:v.literal(true)}),
+ handler:async(ctx,a)=>{
+  const user=await recoveryActor(ctx)
+  const room=await ctx.db.get(a.roomId)
+  const membership=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',user._id).eq('roomId',a.roomId)).unique()
+  if(!canRestoreRoom(membership,room,user._id))throw Error('Unauthorized')
+  if(!Number.isSafeInteger(a.expectedEpoch)||a.expectedEpoch<0||a.expectedEpoch!==(room.adminInvitationEpoch??0))throw Error('Room lifecycle changed')
+  await ctx.db.patch(room._id,{status:'draft'})
+  await ctx.db.insert('auditLogs',{actorId:user._id,event:'room.restored_to_draft',resourceId:room._id,at:Date.now()})
+  return {ok:true}
+ }
+})
 export async function readAccess(ctx:QueryCtx,a:{roomId:Id<'rooms'>}){
  const now=Date.now()
  const groups=await ctx.db.query('investorGroups').withIndex('by_room',q=>q.eq('roomId',a.roomId)).take(200)
