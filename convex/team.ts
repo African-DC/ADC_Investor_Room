@@ -7,20 +7,25 @@ import { v } from 'convex/values'
 import { authComponent } from './auth'
 import { admin } from './admin'
 import { enqueue } from './outbox'
+import {isAdminRoomOpen,invitationRoomOpen,pendingRoomInvites,cancelRoomInvites} from './lib/adminPolicy'
 export const CAPS=['investors:read','access:manage','content:edit','content:review','finance:edit','finance:review','crm:read','crm:edit','qa:read','qa:reply','analytics:read','technical:read'] as const
 type Cap=typeof CAPS[number]
 const INVITE_TTL=14*86400_000
 const norm=(e:string)=>e.trim().toLowerCase()
 function caps(list:string[]):Cap[]{const out=[...new Set(list)].filter((c):c is Cap=>(CAPS as readonly string[]).includes(c));if(!out.length)throw new Error('Capabilities required');return out}
-export function activeInvites(ctx:QueryCtx|MutationCtx,email:string,now:number){
- return ctx.db.query('adminInvites').withIndex('by_email_pending_expires',q=>q.eq('email',norm(email)).eq('acceptedAt',undefined).eq('revokedAt',undefined).gt('expiresAt',now))
+export async function activeInvites(ctx:QueryCtx|MutationCtx,email:string,now:number){
+ const rows=await ctx.db.query('adminInvites').withIndex('by_email_pending_expires',q=>q.eq('email',norm(email)).eq('acceptedAt',undefined).eq('revokedAt',undefined).gt('expiresAt',now)).take(101)
+ if(rows.length>100)throw Error('Invitation review required')
+ const live=[]
+ for(const row of rows)if(invitationRoomOpen(await ctx.db.get(row.roomId),row))live.push(row)
+ return live
 }
 async function createInvite(ctx:MutationCtx,roomId:Id<'rooms'>,email:string,capabilities:string[],invitedBy:string){
  const e=norm(email);if(!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e)||e.length>254)throw new Error('Invalid email')
- if(!await ctx.db.get(roomId))throw new Error('Unavailable')
+ const room=await ctx.db.get(roomId);if(!isAdminRoomOpen(room))throw new Error('Unavailable')
  const requested=caps(capabilities),now=Date.now()
- const pending=(await activeInvites(ctx,e,now).collect()).filter(prior=>prior.roomId===roomId)
- const existing=pending.find(prior=>prior.expiresAt>now&&prior.capabilities.length===requested.length&&requested.every(c=>prior.capabilities.includes(c)))
+ const pending=await pendingRoomInvites(ctx,e,roomId,now)
+ const existing=pending.find(prior=>invitationRoomOpen(room,prior)&&prior.expiresAt>now&&prior.capabilities.length===requested.length&&requested.every(c=>prior.capabilities.includes(c)))
  if(existing)return existing._id
  for(const prior of pending)await ctx.db.patch(prior._id,{revokedAt:now})
  const id=await ctx.db.insert('adminInvites',{email:e,roomId,capabilities:requested,invitedBy,createdAt:now,expiresAt:now+INVITE_TTL})
@@ -50,7 +55,7 @@ export const inviteWithReceipt=mutation({args:{roomId:v.id('rooms'),email:v.stri
 export const claim=mutation({args:{},handler:async ctx=>{
  const user=await authComponent.safeGetAuthUser(ctx);if(!user?.emailVerified)return {claimed:0}
  const now=Date.now();let claimed=0
- for(const inv of await activeInvites(ctx,user.email,now).collect()){
+ for(const inv of await activeInvites(ctx,user.email,now)){
   const prior=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',user._id).eq('roomId',inv.roomId)).unique()
   const capabilities=caps(inv.capabilities)
   if(prior)await ctx.db.patch(prior._id,{capabilities:[...new Set([...(prior.revokedAt?[]:prior.capabilities),...capabilities])],revokedAt:undefined})
@@ -82,20 +87,19 @@ export const setCapabilities=mutation({args:{roomId:v.id('rooms'),membershipId:v
  // Cancel pending invitations for the same active member so old links cannot restore removed permissions.
  const target=await authComponent.getAnyUserById(ctx,m.authUserId)
  if(!target?.email)throw Error('Member identity unavailable')
- const revokedInviteIds:Id<'adminInvites'>[]=[]
- for(const inv of await activeInvites(ctx,target.email,Date.now()).collect()){
-  if(inv.roomId!==a.roomId)continue
-  await ctx.db.patch(inv._id,{revokedAt:Date.now()});revokedInviteIds.push(inv._id)
-  await ctx.db.insert('auditLogs',{actorId:user._id,event:'team.invite_revoked',resourceId:inv._id,at:Date.now()})
- }
+ const revokedInviteIds=await cancelRoomInvites(ctx,target.email,a.roomId,user._id)
  await ctx.db.patch(m._id,{capabilities:requested});await ctx.db.insert('auditLogs',{actorId:user._id,event:'team.capabilities_changed',resourceId:m._id,at:Date.now()})
  return {ok:true,member:{id:m._id,capabilities:requested},revokedInviteIds}
 }})
 export const revokeMember=mutation({args:{roomId:v.id('rooms'),membershipId:v.id('stagingAdminMemberships')},handler:async(ctx,a)=>{
- const {user}=await admin(ctx,a.roomId,'access:manage');const m=await ctx.db.get(a.membershipId)
+ const {user,membership}=await admin(ctx,a.roomId,'access:manage');const m=await ctx.db.get(a.membershipId)
  if(!m||m.roomId!==a.roomId)throw new Error('Unavailable');if(m.authUserId===user._id)throw new Error('Cannot revoke yourself')
+ if(m.capabilities.some(c=>!membership.capabilities.includes(c)))throw Error('Cannot revoke capabilities you do not hold')
+ const target=await authComponent.getAnyUserById(ctx,m.authUserId)
+ if(!target?.email)throw Error('Member identity unavailable')
+ await cancelRoomInvites(ctx,target.email,a.roomId,user._id)
  await ctx.db.patch(m._id,{revokedAt:Date.now()})
- for(const p of await ctx.db.query('adminMfaProofs').withIndex('by_user',q=>q.eq('authUserId',m.authUserId)).collect())await ctx.db.delete(p._id)
+ // Room membership is the revocation boundary. Do not invalidate other rooms' MFA sessions.
  await ctx.db.insert('auditLogs',{actorId:user._id,event:'team.revoked',resourceId:m._id,at:Date.now()});return {ok:true}
 }})
 export const revokeInvite=mutation({args:{roomId:v.id('rooms'),inviteId:v.id('adminInvites')},handler:async(ctx,a)=>{
