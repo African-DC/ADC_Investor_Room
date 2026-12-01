@@ -156,3 +156,19 @@ test('inline import preserves selected order on first upload failure at 320px',a
  const ids=await page.locator('[data-document-id="ordered-first"],[data-document-id="ordered-second"]').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('data-document-id')))
  expect(ids).toEqual(['ordered-first','ordered-second'])
 })
+
+test('inline batch accepts a PDF above 3 MiB and explicitly copies missing titles',async({page})=>{
+ test.setTimeout(90000)
+ await page.setViewportSize({width:390,height:844})
+ let count=0
+ await page.route('**/api/documents/upload?roomId=*',async route=>{count++;const body=route.request().postDataBuffer()!;if(count===1)expect(body.length).toBeGreaterThan(3*1024*1024);await route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({ok:true,documentId:'larger-batch-'+count})})})
+ await page.goto('/dev-preview?state=admin#pages')
+ await page.getByRole('button',{name:'Importer un document',exact:true}).click()
+ const picker=page.getByLabel('Choisir des fichiers PDF');await expect(picker).toBeEnabled()
+ const large=Buffer.alloc(3*1024*1024+128*1024,32);large.write('%PDF-1.4\nfixture')
+ await picker.setInputFiles([{name:'Rapport technique.pdf',mimeType:'application/pdf',buffer:large},pdf('ADC-Annexe-xyz.pdf')])
+ const action=page.getByRole('button',{name:'Importer et joindre le lot (2)',exact:true});await expect(action).toBeDisabled()
+ await page.getByRole('button',{name:/Conserver le titre original/}).click();await expect(action).toBeEnabled();await action.click()
+ await expect(page.locator('[data-document-id="larger-batch-2"] .bk-doc')).toBeVisible();expect(count).toBe(2)
+ await page.getByRole('button',{name:'EN',exact:true}).click();await expect(page.locator('[data-document-id="larger-batch-2"] .bk-doc')).toContainText('ADC-Annexe-xyz')
+})
