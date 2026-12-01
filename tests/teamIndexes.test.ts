@@ -15,5 +15,5 @@ it('finds only unexpired pending invitations regardless of accumulated history',
   await ctx.db.insert('adminInvites',{...fields,email:'other@example.com'})
   return ctx.db.insert('adminInvites',fields)
  })
- expect((await t.run(ctx=>activeInvites(ctx,' TEST@example.com ',now).collect())).map(i=>i._id)).toEqual([id])
+ expect((await t.run(ctx=>activeInvites(ctx,' TEST@example.com ',now))).map(i=>i._id)).toEqual([id])
 })

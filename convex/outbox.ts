@@ -11,6 +11,7 @@ import { authComponent,createAuth } from './auth'
 import { admin } from './admin'
 import { grantsFor,acceptance } from './portal'
 import { permits } from './lib/roomPolicy'
+import {invitationRoomOpen} from './lib/adminPolicy'
 import { transactionalEmail,unifiedLoginEmail } from './lib/emailTemplate'
 import {emailChallengeLink} from '../src/features/access/emailChallenge'
 const BACKOFF=[60_000,300_000,1_800_000,7_200_000,21_600_000],MAX_ATTEMPTS=BACKOFF.length+1
@@ -193,7 +194,7 @@ export const invitationForDelivery=internalQuery({args:{key:v.string(),to:v.stri
  const id=ctx.db.normalizeId('adminInvites',a.key.slice('admin_invite:'.length))
  const invite=id?await ctx.db.get(id):null
  if(!invite||invite.roomId!==a.roomId||invite.email!==a.to||invite.revokedAt!==undefined||invite.acceptedAt!==undefined||invite.expiresAt<=Date.now())return null
- const room=await ctx.db.get(invite.roomId);if(!room||room.status==='archived')return null
+ const room=await ctx.db.get(invite.roomId);if(!invitationRoomOpen(room,invite))return null
  return {expires:new Intl.DateTimeFormat('fr-FR',{dateStyle:'long',timeZone:'UTC'}).format(invite.expiresAt)}
 }})
 // A stale action cannot proceed after recovery or manual retry. This is a

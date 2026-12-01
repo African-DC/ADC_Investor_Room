@@ -1,5 +1,28 @@
+import type {QueryCtx,MutationCtx} from '../_generated/server'
+import type {Id} from '../_generated/dataModel'
 import type {Doc} from '../_generated/dataModel'
 export type AdminCapability=Doc<'stagingAdminMemberships'>['capabilities'][number]
 export function hasAdminCapability(membership:Pick<Doc<'stagingAdminMemberships'>,'authUserId'|'roomId'|'capabilities'|'revokedAt'>|null,userId:string,roomId:string,capability?:AdminCapability):boolean{
  return !!membership&&membership.authUserId===userId&&membership.roomId===roomId&&membership.revokedAt===undefined&&membership.capabilities.length>0&&(!capability||membership.capabilities.includes(capability))
+}
+
+/** Archived or missing rooms never authorize administration. Archive fences invalidate old invitations even after reopening. */
+export function isAdminRoomOpen(room:Doc<'rooms'>|null):room is Doc<'rooms'>{return !!room&&room.status!=='archived'}
+export function invitationRoomOpen(room:Doc<'rooms'>|null,invite:Pick<Doc<'adminInvites'>,'roomId'|'roomEpoch'>):boolean{
+ return isAdminRoomOpen(room)&&room._id===invite.roomId&&(room.adminInvitationEpoch??0)===(invite.roomEpoch??0)
+}
+
+/** Scope cancellation by exact normalized email and room. Refuse an oversized legacy backlog rather than partially revoke. */
+export async function pendingRoomInvites(ctx:QueryCtx|MutationCtx,email:string,roomId:Id<'rooms'>,now:number){
+ const rows=await ctx.db.query('adminInvites').withIndex('by_email_room_pending_expires',q=>q.eq('email',email.trim().toLowerCase()).eq('roomId',roomId).eq('acceptedAt',undefined).eq('revokedAt',undefined).gt('expiresAt',now)).take(101)
+ if(rows.length>100)throw Error('Invitation review required')
+ return rows
+}
+export async function cancelRoomInvites(ctx:MutationCtx,email:string,roomId:Id<'rooms'>,actor:string){
+ const now=Date.now(),rows=await pendingRoomInvites(ctx,email,roomId,now)
+ for(const row of rows){
+  await ctx.db.patch(row._id,{revokedAt:now})
+  await ctx.db.insert('auditLogs',{actorId:actor,event:'team.invite_revoked',resourceId:row._id,at:now})
+ }
+ return rows.map(row=>row._id)
 }

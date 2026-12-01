@@ -4,7 +4,7 @@ import type { QueryCtx,MutationCtx } from './_generated/server'
 import type { Id,Doc } from './_generated/dataModel'
 import { internal } from './_generated/api'
 import { authComponent } from './auth'
-import { hasAdminCapability } from './lib/adminPolicy'
+import { hasAdminCapability,isAdminRoomOpen,cancelRoomInvites } from './lib/adminPolicy'
 import type { AdminCapability } from './lib/adminPolicy'
 import { v } from 'convex/values'
 import { requireMfa } from './mfa'
@@ -20,7 +20,7 @@ export async function admin(ctx:QueryCtx|MutationCtx,roomId:Id<'rooms'>,capabili
  const user=await authComponent.safeGetAuthUser(ctx)
  if(!user?.emailVerified)throw new Error('Unauthorized')
  const membership=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',user._id).eq('roomId',roomId)).unique()
- if(!hasAdminCapability(membership,user._id,roomId,capability))throw new Error('Unauthorized')
+ if(!isAdminRoomOpen(await ctx.db.get(roomId))||!hasAdminCapability(membership,user._id,roomId,capability))throw new Error('Unauthorized')
  await requireMfa(ctx,user._id)
  return {user,membership:membership!}
 }
@@ -31,7 +31,7 @@ export const sessionCheck=query({args:{roomId:v.id('rooms'),nonce:v.optional(v.n
  return {capabilities:membership.capabilities}
 }})
 export const provision=internalMutation({args:{roomId:v.id('rooms'),authUserId:v.string(),capabilities:v.array(cap)},handler:async(ctx,a)=>{
- if(!enabled()||!await ctx.db.get(a.roomId)||!a.authUserId.trim()||!a.capabilities.length)throw new Error('Unavailable')
+ if(!enabled()||!isAdminRoomOpen(await ctx.db.get(a.roomId))||!a.authUserId.trim()||!a.capabilities.length)throw new Error('Unavailable')
  const prior=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',a.authUserId).eq('roomId',a.roomId)).unique()
  if(prior)await ctx.db.patch(prior._id,{capabilities:[...new Set(a.capabilities)],revokedAt:undefined})
  else await ctx.db.insert('stagingAdminMemberships',{...a,capabilities:[...new Set(a.capabilities)]})
@@ -40,7 +40,7 @@ export const provision=internalMutation({args:{roomId:v.id('rooms'),authUserId:v
 export const revokeMembership=internalMutation({args:{roomId:v.id('rooms'),authUserId:v.string()},handler:async(ctx,a)=>{
  if(!enabled())throw new Error('Unavailable')
  const prior=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',a.authUserId).eq('roomId',a.roomId)).unique()
- if(prior){await ctx.db.patch(prior._id,{revokedAt:Date.now()});await ctx.db.insert('auditLogs',{actorId:'staging-cli',event:'staging.admin.revoked',resourceId:a.roomId,at:Date.now()})}
+ if(prior){const target=await authComponent.getAnyUserById(ctx,a.authUserId);if(target?.email)await cancelRoomInvites(ctx,target.email,a.roomId,'staging-cli');await ctx.db.patch(prior._id,{revokedAt:Date.now()});await ctx.db.insert('auditLogs',{actorId:'staging-cli',event:'staging.admin.revoked',resourceId:a.roomId,at:Date.now()})}
 }})
 export const assignApplicant=internalMutation({args:{roomId:v.id('rooms'),profileId:v.id('investorProfiles')},handler:async(ctx,a)=>{
  if(!enabled()||!await ctx.db.get(a.roomId)||!await ctx.db.get(a.profileId))throw new Error('Unavailable')
@@ -54,7 +54,7 @@ export async function readRooms(ctx:QueryCtx){
  const memberships=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',user._id)).take(101)
  if(memberships.length>100)throw new Error('Access review required')
  const rooms=[]
- for(const m of memberships){if(!hasAdminCapability(m,user._id,m.roomId))continue;const room=await ctx.db.get(m.roomId);if(room)rooms.push({id:room._id,name:room.name,status:room.status})}
+ for(const m of memberships){if(!hasAdminCapability(m,user._id,m.roomId))continue;const room=await ctx.db.get(m.roomId);if(isAdminRoomOpen(room))rooms.push({id:room._id,name:room.name,status:room.status})}
  return rooms.length?{name:user.name,rooms}:null
 }
 export const rooms=query({args:{},handler:readRooms})
