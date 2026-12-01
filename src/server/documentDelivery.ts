@@ -9,11 +9,12 @@ const denied=()=>new Response('Document unavailable',{status:404,headers})
 export async function deliverDocument(request:Request){
  const bridge=getAuthBridge(),secret=process.env.ADC_DOCUMENT_DELIVERY_SECRET,site=process.env.VITE_CONVEX_SITE_URL
  if(!bridge||process.env.ADC_PORTAL_ENABLED!=='true'||process.env.ADC_DOCUMENTS_ENABLED!=='true'||!secret||secret.length<32||!site)return denied()
- const url=new URL(request.url),roomId=url.searchParams.get('roomId'),documentId=url.searchParams.get('documentId'),download=url.searchParams.get('download')==='1'
- if(!roomId||!documentId||roomId.length>128||documentId.length>128)return denied()
+ const url=new URL(request.url),roomId=url.searchParams.get('roomId'),documentId=url.searchParams.get('documentId'),download=url.searchParams.get('download')==='1',review=url.searchParams.get('review')==='1'
+ if(!roomId||!documentId||roomId.length>128||documentId.length>128||review&&(download||process.env.ADC_STAGING_ADMIN_UI!=='true'))return denied()
  try{
   const ticket=randomBytes(32).toString('hex')
-  const file=await bridge.fetchAuthMutation(api.documents.authorizeDelivery,{roomId:roomId as Id<'rooms'>,documentId:documentId as Id<'documents'>,download,deliverySecret:secret,ticket})
+  const args={roomId:roomId as Id<'rooms'>,documentId:documentId as Id<'documents'>,deliverySecret:secret,ticket}
+  const file=review?await bridge.fetchAuthMutation(api.documents.authorizeReviewDelivery,args):await bridge.fetchAuthMutation(api.documents.authorizeDelivery,{...args,download})
   if(!file||file.sizeBytes<5||file.sizeBytes>MAX_UPLOAD)return denied()
   const target=new URL('/adc/storage/read',site)
   if(target.protocol!=='https:'&&!(target.protocol==='http:'&&['localhost','127.0.0.1'].includes(target.hostname)))return denied()
