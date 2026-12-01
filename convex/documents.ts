@@ -11,7 +11,7 @@ import { recordAuthorized } from './analytics'
 import { permits } from './lib/roomPolicy'
 import { storageShaMatches } from './lib/hash'
 import { hasAdminCapability } from './lib/adminPolicy'
-import { enqueue,emailOf } from './outbox'
+import { enqueue,documentNoticeRecipient } from './outbox'
 const maxSize=MAX_UPLOAD
 const REVIEW_RECEIPT_MS=15*60*1000
 function enabled(){return process.env.ADC_CONVEX_PORTAL_ENABLED==='true'&&process.env.ADC_CONVEX_DOCUMENTS_ENABLED==='true'}
@@ -189,8 +189,16 @@ export const publish=internalMutation({args:{documentId:v.id('documents'),operat
  const manual=version.scanMethod==='manual'&&process.env.ADC_MANUAL_SCAN_ALLOWED==='true'
  if(!(external||manual)||!version.scanBy||!Number.isFinite(version.scanAt)||!await matchingStoredPdf(ctx,version))throw Error('Publication denied')
  await ctx.db.patch(version._id,{state:'published',reviewerId:actor});await ctx.db.patch(d._id,{status:'published'})
- const room=await ctx.db.get(d.roomId),now=Date.now(),seen=new Set<string>()
- for(const g of await ctx.db.query('accessGrants').collect()){if(g.roomId!==d.roomId||g.capability!=='document:read'||g.resourceId!==d._id||g.effect!=='allow'||g.revokedAt||(g.expiresAt&&g.expiresAt<=now)||seen.has(g.authUserId))continue;seen.add(g.authUserId);const u=await emailOf(ctx,g.authUserId);if(u)await enqueue(ctx,{key:'document_published:'+version._id+':'+g.authUserId,kind:'document_published',to:u.email,roomId:d.roomId,vars:{title:d.titleFr,room:room?.name??'Data Room ADC'}})}
+ // Only explicit document subscribers, bounded; oversized fan-out is deferred, never partially sent.
+ const candidates=await ctx.db.query('accessGrants').withIndex('by_room_capability_resource_effect',q=>q.eq('roomId',d.roomId).eq('capability','document:read').eq('resourceId',d._id).eq('effect','allow')).take(101)
+ if(candidates.length>100)await ctx.db.insert('auditLogs',{actorId:actor,event:'document.notice_fanout_deferred',resourceId:d._id,at:Date.now()})
+ else{
+  const seen=new Set<string>()
+  for(const g of candidates){if(seen.has(g.authUserId))continue;seen.add(g.authUserId)
+   const recipient=await documentNoticeRecipient(ctx,d.roomId,version._id,g.authUserId)
+   if(recipient)await enqueue(ctx,{key:'document_published:'+version._id+':'+g.authUserId,kind:'document_published',to:recipient.email,roomId:d.roomId,vars:{}})
+  }
+ }
  await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.document.published',resourceId:d._id,at:Date.now()})
 }})
 export const grant=internalMutation({args:{roomId:v.id('rooms'),documentId:v.id('documents'),authUserId:v.string(),capability:v.union(v.literal('document:read'),v.literal('document:download')),effect:v.union(v.literal('allow'),v.literal('deny')),expiresAt:v.optional(v.number()),operatorId:v.string()},handler:async(ctx,a)=>{
