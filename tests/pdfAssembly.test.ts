@@ -23,10 +23,13 @@ it('assembles the current maximum PDF with an exact digest and rejects invalid m
  const assembled=await t.action(internal.pdfAssembly.assemble,args)
  expect(assembled.status).toBe('stored')
  if(assembled.status==='stored'){
-  const final=await t.run(ctx=>ctx.storage.get(assembled.storageId))
-  expect(final?.type).toBe('application/pdf')
-  expect(final?.size).toBe(MAX_UPLOAD)
-  expect(Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await final!.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('')).toBe(sha256)
+  const final=await t.run(async ctx=>{
+   const blob=await ctx.storage.get(assembled.storageId)
+   if(!blob)return null
+   const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('')
+   return {type:blob.type,size:blob.size,digest}
+  })
+  expect(final).toEqual({type:'application/pdf',size:MAX_UPLOAD,digest:sha256})
  }
  // Assembly itself is non-destructive: only the authorized registration mutation cleans fragments.
  for(const id of parts)expect(await t.run(ctx=>ctx.db.system.get(id))).not.toBeNull()
