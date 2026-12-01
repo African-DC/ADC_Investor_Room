@@ -576,3 +576,54 @@ it('authenticates exact external scan callback bytes, timestamp and fingerprint;
  expect((await t.run(ctx=>ctx.db.get(versionId)))).toMatchObject({scanStatus:'clean',scanMethod:'external',scanBy:'authenticated-scanner',scanSha256:sha256,scanStorageId:storageId})
  expect((await send(payload,signature)).status).toBe(404)
 })
+
+it('publication notices obey effective grants and current NDA; queued legacy metadata is never mailed',async()=>{
+ const {t,post,mails}=setup(),email='notice-recipient@example.com'
+ vi.stubEnv('ADC_CONVEX_PORTAL_ENABLED','true');vi.stubEnv('ADC_CONVEX_DOCUMENTS_ENABLED','true')
+ expect((await post('email-otp/send-verification-otp',{email,type:'sign-in'},'/investor')).status).toBe(200)
+ const signed=await post('sign-in/email-otp',{email,otp:credentials(mails[0]).otp},'/investor')
+ expect(signed.status).toBe(200)
+ const cookie=signed.headers.get('set-cookie')!.match(/(?:__Secure-)?better-auth\.session_token=[^;]+/)?.[0]
+ const sess=await (await t.fetch('/api/auth/get-session',{headers:{cookie:cookie!,origin:site}})).json() as {user:{id:string}}
+ const roomId=await t.mutation(internal.stagingCms.createRoom,{name:'PRIVATE ROOM FIXTURE',organizationId:'notice-fixture',operatorId:'ops'})
+ await t.mutation(internal.stagingCms.setRoomStatus,{roomId,status:'published',operatorId:'ops'})
+ await t.mutation(internal.stagingCms.setNda,{roomId,version:'notice-v1',textFr:'NDA fixture',textEn:'NDA fixture',operatorId:'ops'})
+ const bytes=new TextEncoder().encode('%PDF-1.4 notice fixture')
+ const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('')
+ const draft=async(title:string)=>{
+  const storageId=await t.run(ctx=>ctx.storage.store(new Blob([bytes],{type:'application/pdf'})))
+  const documentId=await t.mutation(internal.documents.registerDraft,{roomId,titleFr:title,titleEn:title,category:'other',storageId,sha256,sizeBytes:bytes.length,operatorId:'uploader'})
+  const versionId=(await t.run(ctx=>ctx.db.get(documentId)))!.currentVersionId!
+  await t.mutation(internal.documents.recordScan,{versionId,storageId,sha256,status:'clean',operatorId:'scanner'})
+  await t.run(ctx=>ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'document:read',resourceId:documentId,effect:'allow'}))
+  return {documentId,versionId}
+ }
+ await t.run(ctx=>ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'room:read',effect:'allow'}))
+ const unaccepted=await draft('PRIVATE NDA TITLE')
+ await t.mutation(internal.documents.publish,{documentId:unaccepted.documentId,operatorId:'reviewer'})
+ expect(await t.run(ctx=>ctx.db.query('emailOutbox').first())).toBeNull()
+ await t.run(ctx=>ctx.db.insert('ndaAcceptances',{roomId,authUserId:sess.user.id,version:'notice-v1',acceptedAt:Date.now()}))
+ const denied=await draft('PRIVATE DENIED TITLE')
+ const deny=await t.run(ctx=>ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'document:read',resourceId:denied.documentId,effect:'deny'}))
+ await t.mutation(internal.documents.publish,{documentId:denied.documentId,operatorId:'reviewer'})
+ expect(await t.run(ctx=>ctx.db.query('emailOutbox').first())).toBeNull()
+ await t.run(ctx=>ctx.db.delete(deny))
+ const allowed=await draft('PRIVATE ALLOWED TITLE')
+ await t.mutation(internal.documents.publish,{documentId:allowed.documentId,operatorId:'reviewer'})
+ const row=await t.run(ctx=>ctx.db.query('emailOutbox').first())
+ expect(row?.kind).toBe('document_published')
+ expect(JSON.stringify([row?.subject,row?.text,row?.html])).not.toContain('PRIVATE')
+ // Simulate an old pending outbox row created before the metadata fix.
+ await t.run(ctx=>ctx.db.patch(row!._id,{subject:'PRIVATE ALLOWED TITLE',text:'PRIVATE ROOM FIXTURE',html:'PRIVATE ALLOWED TITLE'}))
+ const claim=await t.mutation(internal.outbox.claim,{id:row!._id})
+ expect(claim?.kind).toBe('document_published')
+ expect(JSON.stringify([claim?.subject,claim?.text,claim?.html])).not.toContain('PRIVATE')
+ // A retry after revocation is denied even if its previous claim was valid.
+ await t.run(async ctx=>{
+  await ctx.db.patch(row!._id,{status:'pending',nextAttemptAt:Date.now()})
+  await ctx.db.insert('accessGrants',{roomId,authUserId:sess.user.id,capability:'room:read',effect:'deny'})
+ })
+ await t.action(internal.outbox.deliver,{id:row!._id})
+ expect(mails).toHaveLength(1)
+ expect((await t.run(ctx=>ctx.db.get(row!._id)))?.status).toBe('failed')
+})
