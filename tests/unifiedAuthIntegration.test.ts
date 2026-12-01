@@ -979,3 +979,64 @@ it('archiving blocks existing administration and permanently invalidates pending
  expect(await t.query(internal.outbox.invitationForDelivery,{key:'admin_invite:'+secondOld,to:email,roomId})).toBeNull()
  expect(await actor.mutation(api.team.claim,{})).toEqual({claimed:0})
 })
+
+it('investor PDF tickets require a live verified session at issue and read, and cannot survive sign-out',async()=>{
+ const {t,post,mails}=setup(),email='session-investor@example.com'
+ vi.stubEnv('ADC_CONVEX_PORTAL_ENABLED','true');vi.stubEnv('ADC_CONVEX_DOCUMENTS_ENABLED','true')
+ const deliverySecret='fixture-only-document-delivery-secret-123456789'
+ vi.stubEnv('ADC_DOCUMENT_DELIVERY_SECRET',deliverySecret)
+ const login=async()=>{
+  expect((await post('email-otp/send-verification-otp',{email,type:'sign-in'},'/investor')).status).toBe(200)
+  const signed=await post('sign-in/email-otp',{email,otp:credentials(mails[mails.length-1]).otp},'/investor')
+  expect(signed.status).toBe(200)
+  const cookie=signed.headers.get('set-cookie')!.match(/(?:__Secure-)?better-auth\.session_token=[^;]+/)![0]
+  const sess=await (await t.fetch('/api/auth/get-session',{headers:{cookie,origin:site}})).json() as {user:{id:string};session:{id:string}}
+  return {cookie,sess,actor:t.withIdentity({subject:sess.user.id,sessionId:sess.session.id})}
+ }
+ const first=await login(),second=await login()
+ expect(first.sess.user.id).toBe(second.sess.user.id)
+ expect(first.sess.session.id).not.toBe(second.sess.session.id)
+ const roomId=await t.mutation(internal.stagingCms.createRoom,{name:'Fixture',organizationId:'delivery-session',operatorId:'ops'})
+ await t.mutation(internal.stagingCms.setRoomStatus,{roomId,status:'published',operatorId:'ops'})
+ const bytes=new TextEncoder().encode('%PDF-1.4 session fixture')
+ const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('')
+ const storageId=await t.run(ctx=>ctx.storage.store(new Blob([bytes],{type:'application/pdf'})))
+ const documentId=await t.mutation(internal.documents.registerDraft,{roomId,titleFr:'Fixture',titleEn:'Fixture',category:'other',storageId,sha256,sizeBytes:bytes.length,operatorId:'uploader'})
+ const versionId=(await t.run(ctx=>ctx.db.get(documentId)))!.currentVersionId!
+ await t.mutation(internal.documents.recordScan,{versionId,storageId,sha256,status:'clean',operatorId:'scanner'})
+ await t.mutation(internal.documents.publish,{documentId,operatorId:'reviewer'})
+ await t.run(async ctx=>{
+  await ctx.db.insert('accessGrants',{roomId,authUserId:first.sess.user.id,capability:'room:read',effect:'allow'})
+  await ctx.db.insert('accessGrants',{roomId,authUserId:first.sess.user.id,capability:'document:read',resourceId:documentId,effect:'allow'})
+  await ctx.db.insert('accessGrants',{roomId,authUserId:first.sess.user.id,capability:'document:download',resourceId:documentId,effect:'allow'})
+ })
+ const args={roomId,documentId,deliverySecret,download:false}
+ const read=(ticket:string)=>t.fetch('/adc/storage/read',{method:'POST',headers:{authorization:'Bearer '+deliverySecret,'x-adc-ticket':ticket}})
+ const issue=async(actor:typeof first.actor,ticket:string,download=false)=>actor.mutation(api.documents.authorizeDelivery,{...args,ticket,download})
+ const live='1'.repeat(64),revoked='2'.repeat(64),revokedDownload='3'.repeat(64),independent='4'.repeat(64),legacy='5'.repeat(64)
+ expect(await issue(first.actor,live)).toMatchObject({sha256,sizeBytes:bytes.length})
+ const response=await read(live);expect(response.status).toBe(200);expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes)
+ expect((await read(live)).status).toBe(404)
+ expect(await issue(first.actor,revoked)).not.toBeNull()
+ expect(await issue(first.actor,revokedDownload,true)).not.toBeNull()
+ expect(await issue(second.actor,independent,true)).not.toBeNull()
+ await t.run(async ctx=>{
+  const room=await ctx.db.get(roomId)
+  await ctx.db.insert('documentDeliveryTickets',{ticket:legacy,roomId,roomEpoch:room?.adminInvitationEpoch??0,documentId,versionId,authUserId:first.sess.user.id,download:false,expiresAt:Date.now()+60000})
+ })
+ expect((await read(legacy)).status).toBe(404)
+ expect((await t.fetch('/api/auth/sign-out',{method:'POST',headers:{cookie:first.cookie,origin:site,'content-type':'application/json'},body:'{}'})).status).toBe(200)
+ expect(await issue(first.actor,'6'.repeat(64))).toBeNull()
+ expect((await read(revoked)).status).toBe(404)
+ expect((await read(revokedDownload)).status).toBe(404)
+ expect((await read(revoked)).status).toBe(404)
+ expect((await read(independent)).status).toBe(200)
+ // A ticket tied to a different user's identity must also fail even if both sessions are live.
+ const wrong='7'.repeat(64)
+ expect(await issue(second.actor,wrong)).not.toBeNull()
+ await t.run(async ctx=>{
+  const row=await ctx.db.query('documentDeliveryTickets').withIndex('by_ticket',q=>q.eq('ticket',wrong)).unique()
+  await ctx.db.patch(row!._id,{investorSessionId:first.sess.session.id})
+ })
+ expect((await read(wrong)).status).toBe(404)
+})
