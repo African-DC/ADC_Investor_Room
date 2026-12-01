@@ -8,6 +8,10 @@ export function hasAdminCapability(membership:Pick<Doc<'stagingAdminMemberships'
 
 /** Archived or missing rooms never authorize administration. Archive fences invalidate old invitations even after reopening. */
 export function isAdminRoomOpen(room:Doc<'rooms'>|null):room is Doc<'rooms'>{return !!room&&room.status!=='archived'}
+/** Recovery is a separate, narrow authority; never use it for ordinary room content. */
+export function canRestoreRoom(membership:Doc<'stagingAdminMemberships'>|null,room:Doc<'rooms'>|null,userId:string):room is Doc<'rooms'>{
+ return !!room&&room.status==='archived'&&hasAdminCapability(membership,userId,room._id,'content:review')&&hasAdminCapability(membership,userId,room._id,'access:manage')
+}
 /** All temporary room credentials share the monotonic archive epoch; legacy credentials belong to epoch zero. */
 export function roomCredentialOpen(room:Doc<'rooms'>|null,credential:{roomId:Id<'rooms'>;roomEpoch?:number}):room is Doc<'rooms'>{
  return isAdminRoomOpen(room)&&room._id===credential.roomId&&(room.adminInvitationEpoch??0)===(credential.roomEpoch??0)
