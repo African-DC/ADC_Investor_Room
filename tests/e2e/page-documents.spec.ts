@@ -263,3 +263,44 @@ test('batch progress counts only server-confirmed bytes and leaves failed files 
  expect(calls).toBe(3)
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
 })
+
+test('chunked upload resumes at the confirmed offset after an interrupted fragment',async({page})=>{
+ test.setTimeout(90000);await page.setViewportSize({width:390,height:844})
+ const size=5*1024*1024+123,partSize=2*1024*1024,target='https://fixture.convex.site/adc/storage/upload',tickets=['ab'.repeat(32),'cd'.repeat(32)]
+ let begins=0,offset=0,key='',finishes=0,failed=false
+ const requests:number[]=[]
+ await page.route('**/api/documents/upload?roomId=*&stage=*',async route=>{
+  const stage=new URL(route.request().url()).searchParams.get('stage'),meta=route.request().postDataJSON()
+  if(stage==='begin'){
+   expect(meta.chunked).toBe(true);expect(meta.sizeBytes).toBe(size)
+   if(begins===0)key=meta.uploadKey;else expect(meta.uploadKey).toBe(key)
+   await route.fulfill({status:200,json:{ok:true,ticket:tickets[begins++],target,offset}})
+  }else{
+   finishes++;expect(meta.ticket).toBe(tickets[1]);expect(meta.uploadKey).toBe(key)
+   await route.fulfill({status:201,json:{ok:true,documentId:'chunked-resume-fixture'}})
+  }
+ })
+ const cors={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'POST','Access-Control-Allow-Headers':'content-type,x-adc-upload-ticket,x-adc-upload-offset'}
+ await page.route(target,async route=>{
+  if(route.request().method()==='OPTIONS'){await route.fulfill({status:204,headers:cors});return}
+  const headers=route.request().headers(),position=Number(headers['x-adc-upload-offset'])
+  expect(headers['x-adc-upload-ticket']).toBe(tickets[begins-1]);expect(position).toBe(offset)
+  expect(route.request().postDataBuffer()?.length??0).toBe(Math.min(partSize,size-offset))
+  requests.push(position)
+  if(position===partSize&&!failed){failed=true;await route.fulfill({status:503,headers:cors});return}
+  offset+=Math.min(partSize,size-offset)
+  await route.fulfill({status:201,headers:cors})
+ })
+ await page.goto('/dev-preview?state=admin#documents')
+ const picker=page.getByLabel('Choisir des fichiers PDF');await expect(picker).toBeEnabled()
+ const bytes=Buffer.alloc(size,32);bytes.write('%PDF-1.4\nfixture')
+ await picker.setInputFiles({name:'Rapport technique.pdf',mimeType:'application/pdf',buffer:bytes})
+ const upload=page.getByRole('button',{name:'Importer en brouillon',exact:true})
+ await upload.click()
+ await expect(page.getByText('Transfert interrompu. Réessayez : les fragments confirmés seront conservés pendant une heure.',{exact:true})).toBeVisible()
+ expect(offset).toBe(partSize);expect(finishes).toBe(0)
+ await upload.click()
+ await expect(page.getByText('1 / 1 PDF importé(s) · 0 prêt(s) · 0 à corriger',{exact:true})).toBeVisible()
+ expect(requests).toEqual([0,partSize,partSize,partSize*2,size]);expect(finishes).toBe(1);expect(begins).toBe(2)
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
+})

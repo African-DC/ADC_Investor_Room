@@ -39,3 +39,5 @@ Administrative PDF library: compact labelled title/category/status controls, exp
 Page document selector: retain the quick recent-document select and add a collapsible inline library search, with labeled filters, explicit loading/error/empty-lot states, previous/next and accessible document selection. Keep the editor and upload actions in place; do not navigate away or auto-save merely from opening search.
 
 Batch import progress: one compact native progress element labeled confirmed storage bytes; show measured completion and separate in-flight status. Preserve failure rows and retry keys, never equate a transmitted byte with a saved draft.
+
+Large PDF upload: show per-file confirmed fragment percentage in the existing row status, then assembly/verification and draft registration. Retain the separate batch-level confirmed-draft progress; distinguish integrity restart from network resume. No new modal or storage URL.

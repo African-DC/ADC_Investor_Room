@@ -27,13 +27,15 @@ async function uploadLargeFile(endpoint:string,file:File,meta:{titleFr:string;ti
     onStage('Fragments confirmés : '+Math.floor(offset/file.size*100)+' %')
     const end=Math.min(file.size,offset+UPLOAD_PART_BYTES)
     const part=await sendPart(offset,file.slice(offset,end))
+    if([502,503,504].includes(part.status))throw Error('Storage unavailable')
     if(part.status!==201)return part
     offset=end
    }
    onStage('Assemblage et vérification du PDF…')
    const assembled=await sendPart(file.size,new Blob([]))
+   if(assembled.status===422)throw Error('Integrity mismatch')
    if(assembled.status!==201)return assembled
-  }catch{throw Error('Transfert interrompu. Réessayez : les fragments confirmés seront conservés pendant une heure.')}
+  }catch(error){throw Error(error instanceof Error&&error.message==='Integrity mismatch'?'Le contrôle d’intégrité a échoué. Réessayez : le transfert reprendra depuis le début.':'Transfert interrompu. Réessayez : les fragments confirmés seront conservés pendant une heure.')}
   onStage('Enregistrement du brouillon…')
   return reliableControl('finish',{ticket:result.ticket})
  }
