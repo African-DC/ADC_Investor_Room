@@ -2,6 +2,7 @@ import { convexBetterAuthReactStart } from '@convex-dev/better-auth/react-start'
 import { ConvexHttpClient } from 'convex/browser'
 import { getRequestHeader } from '@tanstack/react-start/server'
 import { requestConvexToken,convexFetch } from './auth-token'
+import {resolveConvexOrigins} from './convex-origins'
 import type { FunctionReference,FunctionArgs,FunctionReturnType } from 'convex/server'
 /**
  * Server-side Convex bridge. One Convex JWT is fetched per server function invocation and reused for every call:
@@ -9,9 +10,10 @@ import type { FunctionReference,FunctionArgs,FunctionReturnType } from 'convex/s
  * which surfaced as spurious "Unauthorized" / logouts while the user was active.
  */
 export function getAuthBridge(onMissing?:(reason:'no-credentials'|'session-rejected')=>void){
- const convexUrl=process.env.VITE_CONVEX_URL
- const convexSiteUrl=process.env.VITE_CONVEX_SITE_URL
- if(process.env.ADC_AUTH_ENABLED!=='true'||!convexUrl||!convexSiteUrl)return null
+ if(process.env.ADC_AUTH_ENABLED!=='true')return null
+ const origins=resolveConvexOrigins(process.env)
+ if(!origins)return null
+ const {convexUrl,convexSiteUrl}=origins
  const base=convexBetterAuthReactStart({convexUrl,convexSiteUrl})
  let token:Promise<string|undefined>|null=null
  const getToken=()=>token??=requestConvexToken(convexSiteUrl,{cookie:getRequestHeader('cookie'),authorization:getRequestHeader('authorization')},fetch,onMissing);
