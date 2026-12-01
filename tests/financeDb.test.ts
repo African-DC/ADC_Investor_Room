@@ -22,7 +22,7 @@ it('requires evidence, separates review, replaces exact snapshot and respects se
  const evidence=await t.run(async ctx=>{const d=await ctx.db.get(documentId);if(!d?.currentVersionId)throw Error('fixture');return d.currentVersionId})
  const args={roomId,sectionId,kind:'invoiced' as const,unit:'XOF' as const,value:100,scope:'Fixture',periodStart:'2026-01-01',periodEnd:'2026-01-31',definitionFr:'Fixture',definitionEn:'Fixture',evidenceVersionIds:[evidence],operatorId:'author'}
  await expect(t.mutation(internal.finance.stagingDraft,args)).rejects.toThrow('Invalid metric or evidence')
- await t.mutation(internal.documents.recordScan,{versionId:evidence,status:'clean',operatorId:'scanner'})
+ await t.mutation(internal.documents.recordScan,{versionId:evidence,storageId:file.storageId,sha256:file.sha256,status:'clean',operatorId:'scanner'})
  await t.mutation(internal.documents.publish,{documentId,operatorId:'reviewer'})
  const first=await t.mutation(internal.finance.stagingDraft,args)
  const publish=async(metricId:typeof first)=>{await t.mutation(internal.finance.stagingTransition,{roomId,metricId,action:'submit',operatorId:'author'});await expect(t.mutation(internal.finance.stagingTransition,{roomId,metricId,action:'publish',operatorId:'author'})).rejects.toThrow('Separate reviewer required');await t.mutation(internal.finance.stagingTransition,{roomId,metricId,action:'publish',operatorId:'reviewer'})}

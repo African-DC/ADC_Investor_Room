@@ -514,3 +514,33 @@ it('large PDF ticket binds the transfer to room, actor, origin, bytes and a fres
  const recoveredId=await actor.mutation(api.documents.finishLargeUpload,{...missingMeta,ticket:retryTicket})
  expect((await t.run(ctx=>ctx.db.get(recoveredId)))?.status).toBe('draft')
 })
+
+it('binds external scan verdict to exact current PDF and denies unbound publication',async()=>{
+ const {t}=setup()
+ const roomId=await t.mutation(internal.stagingCms.createRoom,{name:'Scan fixture',organizationId:'scan-fixture',operatorId:'ops'})
+ const bytes=new TextEncoder().encode('%PDF-1.4 synthetic scan fixture')
+ const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('')
+ const storageId=await t.run(ctx=>ctx.storage.store(new Blob([bytes],{type:'application/pdf'})))
+ const otherStorage=await t.run(ctx=>ctx.storage.store(new Blob(['%PDF-1.4 other fixture'],{type:'application/pdf'})))
+ const documentId=await t.mutation(internal.documents.registerDraft,{roomId,titleFr:'Scan',titleEn:'Scan',category:'other',storageId,sha256,sizeBytes:bytes.length,operatorId:'uploader'})
+ const versionId=(await t.run(ctx=>ctx.db.get(documentId)))!.currentVersionId!
+ const verdict={versionId,storageId,sha256,status:'clean' as const,operatorId:'scanner'}
+ const publish={documentId,operatorId:'reviewer'}
+ await expect(t.mutation(internal.documents.publish,publish)).rejects.toThrow('Publication denied')
+ await expect(t.mutation(internal.documents.recordScan,{...verdict,sha256:'0'.repeat(64)})).rejects.toThrow('Scan fingerprint mismatch')
+ await expect(t.mutation(internal.documents.recordScan,{...verdict,storageId:otherStorage})).rejects.toThrow('Scan fingerprint mismatch')
+ expect((await t.run(ctx=>ctx.db.get(versionId)))?.scanStatus).toBe('pending')
+ await t.run(ctx=>ctx.db.patch(documentId,{currentVersionId:undefined}))
+ await expect(t.mutation(internal.documents.recordScan,verdict)).rejects.toThrow('Invalid scan transition')
+ await t.run(async ctx=>{await ctx.db.patch(documentId,{currentVersionId:versionId});await ctx.db.patch(versionId,{scanStatus:'clean'})})
+ await expect(t.mutation(internal.documents.publish,publish)).rejects.toThrow('Publication denied')
+ expect(await t.mutation(internal.documents.recordScan,verdict)).toBeNull()
+ expect(await t.run(ctx=>ctx.db.get(versionId))).toMatchObject({scanStatus:'clean',scanMethod:'external',scanBy:'scanner',scanSha256:sha256,scanStorageId:storageId})
+ await expect(t.mutation(internal.documents.recordScan,verdict)).rejects.toThrow('Invalid scan transition')
+ await t.run(ctx=>ctx.db.patch(versionId,{storageId:otherStorage}))
+ await expect(t.mutation(internal.documents.publish,publish)).rejects.toThrow('Publication denied')
+ await t.run(ctx=>ctx.db.patch(versionId,{storageId}))
+ await expect(t.mutation(internal.documents.publish,{...publish,operatorId:'uploader'})).rejects.toThrow('Publication denied')
+ await t.mutation(internal.documents.publish,publish)
+ expect((await t.run(ctx=>ctx.db.get(documentId)))?.status).toBe('published')
+})
