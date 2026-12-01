@@ -126,3 +126,44 @@ it('crash recovery stops at the attempt budget and does not rotate an uncertain 
  expect((await t.run(ctx=>ctx.db.get(adminRow!._id)))?.lastError).toContain('Envoi incertain')
  expect(await t.mutation(internal.outbox.claim,{id:adminRow!._id})).toBeNull()
 })
+
+it('serializes administrator OTP windows per normalized recipient, not per room, without spending retries',async()=>{
+ const {t,roomId}=await transportFixture()
+ const other=await t.mutation(internal.stagingCms.createRoom,{name:'Other',organizationId:'other',operatorId:'ops'})
+ const invite=async(room:typeof roomId,email:string)=>{
+  const id=await t.mutation(internal.team.inviteInternal,{roomId:room,email,capabilities:['access:manage'],operatorId:'ops'})
+  return (await t.run(ctx=>ctx.db.query('emailOutbox').withIndex('by_key',q=>q.eq('key','admin_invite:'+id)).unique()))!._id
+ }
+ const a=await invite(roomId,'Same@example.com'),b=await invite(other,'same@example.com'),c=await invite(other,'different@example.com')
+ expect(await t.mutation(internal.outbox.claim,{id:a})).not.toBeNull()
+ expect(await t.mutation(internal.outbox.claim,{id:b})).toBeNull()
+ expect((await t.run(ctx=>ctx.db.get(b)))?.attempts).toBe(0)
+ expect(await t.mutation(internal.outbox.claim,{id:c})).not.toBeNull()
+ await t.mutation(internal.outbox.settle,{id:a,attempt:1,ok:true,retryable:false})
+ vi.setSystemTime(Date.now()+10*60_000)
+ expect(await t.mutation(internal.outbox.claim,{id:b})).toBeNull()
+ vi.setSystemTime(Date.now()+2*60_000)
+ expect((await t.mutation(internal.outbox.claim,{id:b}))?.attempts).toBe(1)
+ expect(await t.mutation(internal.outbox.ownsAttempt,{id:a,attempt:1})).toBe(false)
+ expect(await t.mutation(internal.outbox.ownsAttempt,{id:b,attempt:1})).toBe(true)
+})
+
+it('holds a crashed OTP reservation until its conservative expiry and releases a known pre-issuance failure',async()=>{
+ const {t,roomId}=await transportFixture()
+ const other=await t.mutation(internal.stagingCms.createRoom,{name:'Other',organizationId:'other-crash',operatorId:'ops'})
+ const invite=async(room:typeof roomId)=>{
+  const id=await t.mutation(internal.team.inviteInternal,{roomId:room,email:'crash@example.com',capabilities:['access:manage'],operatorId:'ops'})
+  return (await t.run(ctx=>ctx.db.query('emailOutbox').withIndex('by_key',q=>q.eq('key','admin_invite:'+id)).unique()))!._id
+ }
+ const a=await invite(roomId),b=await invite(other)
+ expect(await t.mutation(internal.outbox.claim,{id:a})).not.toBeNull()
+ vi.setSystemTime(Date.now()+16*60_000);await t.mutation(internal.outbox.sweep,{})
+ expect((await t.run(ctx=>ctx.db.get(a)))?.status).toBe('failed')
+ expect(await t.mutation(internal.outbox.claim,{id:b})).toBeNull()
+ vi.setSystemTime(Date.now()+10*60_000);await t.mutation(internal.outbox.sweep,{})
+ expect(await t.mutation(internal.outbox.claim,{id:b})).not.toBeNull()
+ await t.mutation(internal.outbox.settle,{id:b,attempt:1,ok:false,retryable:false,otpNotIssued:true})
+ expect(await t.run(ctx=>ctx.db.query('adminInviteOtpWindows').withIndex('by_email',q=>q.eq('email','crash@example.com')).unique())).toBeNull()
+ await t.run(async ctx=>restartFailed(ctx,(await ctx.db.get(a))!))
+ expect((await t.mutation(internal.outbox.claim,{id:a}))?.attempts).toBe(2)
+})
