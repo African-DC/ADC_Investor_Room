@@ -810,3 +810,74 @@ it('one automatic OTP remains usable when the same administrator is invited to t
  expect((await t.run(ctx=>ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',session.user.id).eq('roomId',roomB)).unique()))?.capabilities).toEqual(['content:review'])
  expect((await actor.query(api.adminPanels.bootstrap,{})).kind).toBe('mfa')
 })
+
+it('room member revocation cancels pending re-invitations without touching other rooms or MFA',async()=>{
+ const {t,post,mails}=setup()
+ const roomId=await t.mutation(internal.stagingCms.createRoom,{name:'A',organizationId:'revoke-a',operatorId:'ops'})
+ const otherRoom=await t.mutation(internal.stagingCms.createRoom,{name:'B',organizationId:'revoke-b',operatorId:'ops'})
+ const login=async(email:string)=>{
+  expect((await post('email-otp/send-verification-otp',{email,type:'sign-in'})).status).toBe(200)
+  const signed=await post('sign-in/email-otp',{email,otp:credentials(mails[mails.length-1]).otp}),cookie=signed.headers.get('set-cookie')!.match(/(?:__Secure-)?better-auth\.session_token=[^;]+/)?.[0]
+  const sess=await (await t.fetch('/api/auth/get-session',{headers:{cookie:cookie!,origin:site}})).json() as {user:{id:string};session:{id:string}}
+  return {actor:t.withIdentity({subject:sess.user.id,sessionId:sess.session.id}),userId:sess.user.id}
+ }
+ const manager='revoker@example.com',member='revoked-member@example.com'
+ await t.mutation(internal.team.inviteInternal,{roomId,email:manager,capabilities:['access:manage','content:edit'],operatorId:'ops'})
+ await t.mutation(internal.team.inviteInternal,{roomId,email:member,capabilities:['content:edit'],operatorId:'ops'})
+ await t.mutation(internal.team.inviteInternal,{roomId:otherRoom,email:member,capabilities:['content:review'],operatorId:'ops'})
+ const a=await login(manager),b=await login(member)
+ for(const {actor} of [a,b]){
+  await actor.mutation(api.team.claim,{})
+  const enrollment=await actor.action(api.mfa.beginEnroll,{})
+  expect((await actor.action(api.mfa.confirmEnroll,{code:await totpAt(enrollment!.secret,Date.now())})).ok).toBe(true)
+ }
+ const target=(await a.actor.query(api.team.list,{roomId})).members.find(m=>!m.self)!
+ const old=await t.mutation(internal.team.inviteInternal,{roomId,email:member,capabilities:['content:edit'],operatorId:'ops'})
+ const other=await t.mutation(internal.team.inviteInternal,{roomId:otherRoom,email:member,capabilities:['content:review'],operatorId:'ops'})
+ await a.actor.mutation(api.team.revokeMember,{roomId,membershipId:target.id})
+ expect((await t.run(ctx=>ctx.db.get(old)))?.revokedAt).toBeDefined()
+ expect((await t.run(ctx=>ctx.db.get(other)))?.revokedAt).toBeUndefined()
+ expect(await b.actor.mutation(api.team.claim,{})).toEqual({claimed:1})
+ await expect(b.actor.query(api.admin.sessionCheck,{roomId})).rejects.toThrow('Unauthorized')
+ expect((await b.actor.query(api.admin.sessionCheck,{roomId:otherRoom})).capabilities).toEqual(['content:review'])
+ expect(await t.query(internal.outbox.invitationForDelivery,{key:'admin_invite:'+old,to:member,roomId})).toBeNull()
+ const fresh=await t.mutation(internal.team.inviteInternal,{roomId,email:member,capabilities:['content:review'],operatorId:'ops'})
+ expect(await b.actor.mutation(api.team.claim,{})).toEqual({claimed:1})
+ expect((await t.run(ctx=>ctx.db.get(fresh)))?.acceptedAt).toBeDefined()
+ await expect(a.actor.mutation(api.team.revokeMember,{roomId,membershipId:target.id})).rejects.toThrow('Cannot revoke capabilities')
+ const pending=await t.mutation(internal.team.inviteInternal,{roomId,email:member,capabilities:['content:review'],operatorId:'ops'})
+ await t.mutation(internal.admin.revokeMembership,{roomId,authUserId:b.userId})
+ expect((await t.run(ctx=>ctx.db.get(pending)))?.revokedAt).toBeDefined()
+ expect(await b.actor.mutation(api.team.claim,{})).toEqual({claimed:0})
+})
+
+it('archiving blocks existing administration and permanently invalidates pending invitation epochs',async()=>{
+ const {t,post,mails}=setup(),email='archive-member@example.com'
+ const roomId=await t.mutation(internal.stagingCms.createRoom,{name:'Archive',organizationId:'archive-fixture',operatorId:'ops'})
+ const other=await t.mutation(internal.stagingCms.createRoom,{name:'Other',organizationId:'archive-other',operatorId:'ops'})
+ await t.mutation(internal.team.inviteInternal,{roomId,email,capabilities:['content:review'],operatorId:'ops'})
+ expect((await post('email-otp/send-verification-otp',{email,type:'sign-in'})).status).toBe(200)
+ const signed=await post('sign-in/email-otp',{email,otp:credentials(mails[0]).otp}),cookie=signed.headers.get('set-cookie')!.match(/(?:__Secure-)?better-auth\.session_token=[^;]+/)?.[0]
+ const sess=await (await t.fetch('/api/auth/get-session',{headers:{cookie:cookie!,origin:site}})).json() as {user:{id:string};session:{id:string}}
+ const actor=t.withIdentity({subject:sess.user.id,sessionId:sess.session.id});await actor.mutation(api.team.claim,{})
+ const enrollment=await actor.action(api.mfa.beginEnroll,{})
+ expect((await actor.action(api.mfa.confirmEnroll,{code:await totpAt(enrollment!.secret,Date.now())})).ok).toBe(true)
+ const old=await t.mutation(internal.team.inviteInternal,{roomId,email,capabilities:['content:edit'],operatorId:'ops'})
+ await t.mutation(internal.stagingCms.setRoomStatus,{roomId,status:'archived',operatorId:'ops'})
+ await expect(actor.query(api.admin.sessionCheck,{roomId})).rejects.toThrow('Unauthorized')
+ expect(await actor.query(api.admin.rooms,{})).toBeNull()
+ expect((await actor.query(api.adminPanels.bootstrap,{})).kind).toBe('membership')
+ expect(await actor.mutation(api.team.claim,{})).toEqual({claimed:0})
+ await expect(t.mutation(internal.team.inviteInternal,{roomId,email,capabilities:['content:edit'],operatorId:'ops'})).rejects.toThrow('Unavailable')
+ await expect(t.mutation(internal.admin.provision,{roomId,authUserId:sess.user.id,capabilities:['content:edit']})).rejects.toThrow('Unavailable')
+ await t.mutation(internal.stagingCms.setRoomStatus,{roomId,status:'published',operatorId:'ops'})
+ expect(await t.query(internal.outbox.invitationForDelivery,{key:'admin_invite:'+old,to:email,roomId})).toBeNull()
+ expect(await actor.mutation(api.team.claim,{})).toEqual({claimed:0})
+ expect((await actor.query(api.admin.sessionCheck,{roomId})).capabilities).toEqual(['content:review'])
+ const newInvite=await t.mutation(internal.team.inviteInternal,{roomId,email,capabilities:['content:edit'],operatorId:'ops'})
+ expect(newInvite).not.toBe(old)
+ await t.mutation(internal.team.inviteInternal,{roomId:other,email,capabilities:['content:review'],operatorId:'ops'})
+ expect(await actor.mutation(api.team.claim,{})).toEqual({claimed:2})
+ expect((await actor.query(api.admin.sessionCheck,{roomId})).capabilities).toEqual(['content:review','content:edit'])
+ expect((await actor.query(api.admin.sessionCheck,{roomId:other})).capabilities).toEqual(['content:review'])
+})
