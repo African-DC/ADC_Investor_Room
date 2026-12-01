@@ -27,5 +27,5 @@ export function verifyPreviewTarget(env){
   const staging=origin(env.VITE_CONVEX_URL)
   if(!new URL(production).hostname.endsWith('.convex.cloud')||!new URL(staging).hostname.endsWith('.convex.cloud'))throw Error('Custom Convex endpoint requires explicit release review')
   if(production===staging)throw Error('Preview Convex target must differ from production')
-  if(origin(env.VITE_CONVEX_SITE_URL)!==staging.replace(/\\.convex\\.cloud$/,'.convex.site'))throw Error('Preview Convex HTTP site does not match deployment')
+  if(origin(env.VITE_CONVEX_SITE_URL)!==staging.slice(0,-'.convex.cloud'.length)+'.convex.site')throw Error('Preview Convex HTTP site does not match deployment')
 }
