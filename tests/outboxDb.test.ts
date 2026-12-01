@@ -108,7 +108,8 @@ it('manual retry never reuses a delivery attempt, and stale workers cannot settl
  expect((await t.run(ctx=>ctx.db.get(id)))?.status).toBe('sending')
  await t.mutation(internal.outbox.settle,{id,attempt:2,ok:false,retryable:true,error:'retry'})
  const pending=await t.run(ctx=>ctx.db.get(id));expect(pending?.status).toBe('pending');expect(pending?.retryBase).toBe(1)
- expect(pending?.nextAttemptAt).toBe(Date.now()+60_000)
+ // Convex transactions may advance their clock by a millisecond relative to the test clock.
+ expect(Math.abs((pending?.nextAttemptAt??0)-(Date.now()+60_000))).toBeLessThan(1000)
 })
 
 it('crash recovery stops at the attempt budget and does not rotate an uncertain administrator OTP',async()=>{
