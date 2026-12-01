@@ -2,7 +2,7 @@ import { httpRouter } from 'convex/server'
 import { authComponent,createAuth } from './auth'
 import { httpAction } from './_generated/server'
 import { internal } from './_generated/api'
-import {isPdf,MAX_UPLOAD} from '../src/features/documents/uploadRules'
+import {isPdf,MAX_UPLOAD,UPLOAD_PART_BYTES} from '../src/features/documents/uploadRules'
 const http=httpRouter()
 authComponent.registerRoutes(http,createAuth)
 http.route({path:'/adc/storage/read',method:'POST',handler:httpAction(async(ctx,request)=>{
@@ -19,12 +19,51 @@ http.route({path:'/adc/storage/read',method:'POST',handler:httpAction(async(ctx,
  }catch{return denied()}
 })})
 // Raw PDF bytes bypass Vercel's multipart body ceiling. No cookies or reusable storage URL.
-const uploadHeaders={'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'content-type, x-adc-upload-ticket'}
+const uploadHeaders={'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'content-type, x-adc-upload-ticket, x-adc-upload-offset'}
 http.route({path:'/adc/storage/upload',method:'OPTIONS',handler:httpAction(async()=>new Response(null,{status:204,headers:uploadHeaders}))})
+async function readExact(request:Request,size:number){
+ const declared=request.headers.get('content-length')
+ if(declared!==null&&Number(declared)!==size)return null
+ if(size===0){const reader=request.body?.getReader();if(!reader)return new Uint8Array(0);try{const {done}=await reader.read();if(!done){await reader.cancel();return null}return new Uint8Array(0)}finally{reader.releaseLock()}}
+ const reader=request.body?.getReader();if(!reader)return null
+ const bytes=new Uint8Array(size);let offset=0
+ try{while(true){const {done,value}=await reader.read();if(done)break;if(offset+value.length>size){await reader.cancel();return null}bytes.set(value,offset);offset+=value.length}}finally{reader.releaseLock()}
+ return offset===size?bytes:null
+}
 http.route({path:'/adc/storage/upload',method:'POST',handler:httpAction(async(ctx,request)=>{
  const reply=(status:number)=>new Response(null,{status,headers:uploadHeaders})
  const ticket=request.headers.get('x-adc-upload-ticket'),origin=request.headers.get('origin')
- if(!ticket||!/^[a-f0-9]{64}$/.test(ticket)||!origin||request.headers.get('content-type')!=='application/pdf')return reply(404)
+ if(!ticket||!/^[a-f0-9]{64}$/.test(ticket)||!origin)return reply(404)
+ const partHeader=request.headers.get('x-adc-upload-offset')
+ if(partHeader!==null){
+  if(request.headers.get('content-type')!=='application/octet-stream'||!/^(0|[1-9][0-9]{0,7})$/.test(partHeader))return reply(404)
+  const offset=Number(partHeader),claim=await ctx.runMutation(internal.documents.claimUploadPart,{ticket,origin,offset})
+  if(!claim)return reply(404)
+  let stored=false
+  try{
+   const bytes=await readExact(request,claim.sizeBytes);if(!bytes)return reply(400)
+   if(claim.sizeBytes>0){
+    if(offset===0&&!isPdf(bytes))return reply(400)
+    const storageId=await ctx.storage.store(new Blob([bytes],{type:'application/octet-stream'}))
+    stored=await ctx.runMutation(internal.documents.recordUploadPart,{ticket,offset,storageId})
+   }else{
+    // Rebuild the final PDF from bounded parts. Native metadata verifies the original full SHA-256 before registration.
+    if(claim.totalBytes>MAX_UPLOAD||claim.parts.length!==Math.ceil(claim.totalBytes/UPLOAD_PART_BYTES))return reply(400)
+    const combined=new Uint8Array(claim.totalBytes);let written=0
+    for(const id of claim.parts){
+     const blob=await ctx.storage.get(id),length=Math.min(UPLOAD_PART_BYTES,combined.length-written)
+     if(!blob||blob.size!==length||length<=0)return reply(400)
+     combined.set(new Uint8Array(await blob.arrayBuffer()),written);written+=length
+    }
+    if(written!==combined.length||!isPdf(combined))return reply(400)
+    const storageId=await ctx.storage.store(new Blob([combined],{type:'application/pdf'}))
+    stored=await ctx.runMutation(internal.documents.recordLargeUpload,{ticket,storageId})
+   }
+   return reply(stored?201:400)
+  }catch{return reply(400)}
+  finally{if(!stored)await ctx.runMutation(internal.documents.abandonLargeUpload,{ticket})}
+ }
+ if(request.headers.get('content-type')!=='application/pdf')return reply(404)
  const claim=await ctx.runMutation(internal.documents.claimLargeUpload,{ticket,origin})
  if(!claim)return reply(404)
  let stored=false

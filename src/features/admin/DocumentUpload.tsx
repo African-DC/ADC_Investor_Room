@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import {FileUp,Languages,FileText,CheckCircle2,AlertCircle,X} from 'lucide-react'
-import {MAX_UPLOAD,MAX_UPLOAD_MIB,MAX_MULTIPART_UPLOAD,pdfCategories,validUpload,pdfFileType} from '../documents/uploadRules'
+import {MAX_UPLOAD,MAX_UPLOAD_MIB,MAX_MULTIPART_UPLOAD,UPLOAD_PART_BYTES,pdfCategories,validUpload,pdfFileType} from '../documents/uploadRules'
 import {glossaryTitle,titleFromFilename,translateTitle} from '../documents/titleTranslation'
 import type {TitleLanguage} from '../documents/titleTranslation'
 import './document-upload.css'
@@ -10,14 +10,34 @@ async function uploadLargeFile(endpoint:string,file:File,meta:{titleFr:string;ti
  const payload={...meta,sha256,sizeBytes:file.size}
  const control=(stage:string,extra:object={})=>fetch(endpoint+'&stage='+stage,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,...extra}),signal:AbortSignal.timeout(30000)})
  async function reliableControl(stage:string,extra:object={}){let res:Response;try{res=await control(stage,extra)}catch{return control(stage,extra)}if([502,503,504].includes(res.status)){await res.body?.cancel().catch(()=>{});return control(stage,extra)}return res}
- const begun=await reliableControl('begin')
+ const begun=await reliableControl('begin',{chunked:true})
  if(begun.status===201)return begun
  if(begun.status===409)throw Error('Un transfert est encore en cours. Réessayez dans quelques minutes.')
  if(!begun.ok)return begun
- const result=await begun.json() as {ticket?:string;target?:string}
+ const result=await begun.json() as {ticket?:string;target?:string;offset?:number}
  if(typeof result.ticket!=='string'||!/^[a-f0-9]{64}$/.test(result.ticket)||typeof result.target!=='string')throw Error('Ticket non confirmé.')
  const target=new URL(result.target)
  if(target.pathname!=='/adc/storage/upload'||target.search||target.hash||target.username||target.password||target.protocol!=='https:'&&!(target.protocol==='http:'&&['localhost','127.0.0.1'].includes(target.hostname)))throw Error('Destination indisponible.')
+ if(result.offset!==undefined){
+  let offset=result.offset
+  if(!Number.isSafeInteger(offset)||offset<0||offset>file.size||offset!==file.size&&offset%UPLOAD_PART_BYTES!==0)throw Error('Position de reprise non confirmée.')
+  const sendPart=(position:number,body:Blob)=>fetch(target,{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',headers:{'Content-Type':'application/octet-stream','x-adc-upload-ticket':result.ticket!,'x-adc-upload-offset':String(position)},body,signal:AbortSignal.timeout(180000)})
+  try{
+   while(offset<file.size){
+    onStage('Fragments confirmés : '+Math.floor(offset/file.size*100)+' %')
+    const end=Math.min(file.size,offset+UPLOAD_PART_BYTES)
+    const part=await sendPart(offset,file.slice(offset,end))
+    if(part.status!==201)return part
+    offset=end
+   }
+   onStage('Assemblage et vérification du PDF…')
+   const assembled=await sendPart(file.size,new Blob([]))
+   if(assembled.status!==201)return assembled
+  }catch{throw Error('Transfert interrompu. Réessayez : les fragments confirmés seront conservés pendant une heure.')}
+  onStage('Enregistrement du brouillon…')
+  return reliableControl('finish',{ticket:result.ticket})
+ }
+ // Backward-compatible raw transfer while previous backend versions are rolling out.
  onStage('Transfert sécurisé…')
  let transferred:Response
  try{transferred=await fetch(target,{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',headers:{'Content-Type':'application/pdf','x-adc-upload-ticket':result.ticket},body:file,signal:AbortSignal.timeout(180000)})}catch{throw Error('Transfert interrompu. Réessayez : si le PDF a été reçu, il sera récupéré sans renvoi.')}

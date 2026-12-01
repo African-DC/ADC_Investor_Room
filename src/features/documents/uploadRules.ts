@@ -9,3 +9,6 @@ export function validUpload(meta:{titleFr:string;titleEn:string;category:string;
 
 export const MAX_UPLOAD_MIB=MAX_UPLOAD/(1024*1024)
 export function pdfFileType(file:{name:string;type:string}){return file.type==='application/pdf'||(!file.type||file.type==='application/octet-stream')&&/\.pdf$/i.test(file.name)}
+
+// Fixed part size; all non-final fragments have exactly this size.
+export const UPLOAD_PART_BYTES=2*1024*1024
