@@ -2,7 +2,7 @@ import {useEffect,useRef,useState,type ReactNode} from 'react'
 import type {AccessApplicant} from './DocumentAccess'
 export type ApplicantPage={items:AccessApplicant[];cursor:string|null;done:boolean}
 export type ApplicantPageLoader=(input:{cursor:string|null;search?:string})=>Promise<ApplicantPage>
-export function ApplicantDirectory({initial,truncated,loadPage,busy,children}:{initial:AccessApplicant[];truncated:boolean;loadPage?:ApplicantPageLoader;busy:boolean;children:(items:AccessApplicant[],pageKey:string)=>ReactNode}){
+export function ApplicantDirectory({initial,truncated,loadPage,busy,children}:{initial:AccessApplicant[];truncated:boolean;loadPage?:ApplicantPageLoader;busy:boolean;children:(items:AccessApplicant[],pageKey:string,pending:boolean)=>ReactNode}){
  const [draft,setDraft]=useState(''),[search,setSearch]=useState(''),[cursors,setCursors]=useState<(string|null)[]>([null]),[attempt,setAttempt]=useState(0)
  const cursor=cursors[cursors.length-1]
  const remote=!!loadPage&&(truncated||!!search||cursor!==null)
@@ -27,6 +27,7 @@ export function ApplicantDirectory({initial,truncated,loadPage,busy,children}:{i
   <div className="am-row"><button className="dr-btn ghost" disabled={busy||pending||cursors.length===1} onClick={()=>setCursors(c=>c.slice(0,-1))}>Lot précédent</button><span role="status">Lot {cursors.length}{page?' · '+page.items.length+' investisseur(s)':''}</span><button className="dr-btn ghost" disabled={busy||!page?.cursor||page.done||page.cursor===cursor} onClick={()=>{if(page?.cursor)setCursors(c=>[...c,page.cursor])}}>Lot suivant</button></div>
   {page&&!page.items.length&&!page.done&&<p>Aucun résultat dans ce lot. Continuez la recherche.</p>}</>:<p role="alert">L’annuaire complet est indisponible. Seul le premier lot est affiché.</p>}
  </section>}
- {pending?<p role="status">Vérification du lot d’investisseurs…</p>:remote&&!page?<p role="alert">Annuaire indisponible. <button className="dr-btn" onClick={()=>setAttempt(n=>n+1)}>Réessayer</button></p>:children(page?.items??initial,pageKey)}
+ {pending?<p role="status">Vérification du lot d’investisseurs…</p>:remote&&!page?<p role="alert">Annuaire indisponible. <button className="dr-btn" onClick={()=>setAttempt(n=>n+1)}>Réessayer</button></p>:null}
+ {children(remote?page?.items??[]:initial,pageKey,remote&&!page)}
  </>
 }
