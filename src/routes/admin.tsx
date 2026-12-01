@@ -4,6 +4,7 @@ import { getRequestHeader,setResponseHeaders } from '@tanstack/react-start/serve
 import { z } from 'zod'
 import { getAuthBridge } from '../lib/auth-server'
 import { AdminProblem } from '../features/admin/AdminProblem'
+import { RoomRecovery } from '../features/admin/RoomRecovery'
 import { safeAuthFailure } from '../lib/auth-token'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -26,7 +27,7 @@ const headers=()=>({'Cache-Control':'private, no-store','Vary':'Cookie, Authoriz
 // Admin UI is allowed wherever the flag is on: every privileged Convex call enforces session-bound TOTP MFA.
 // A missing capability for one panel must not break the whole back office.
 const adminAllowed=()=>process.env.ADC_STAGING_ADMIN_UI==='true'
-const search=z.object({roomId:z.string().max(128).optional()})
+const search=z.object({roomId:z.string().max(128).optional(),restore:z.boolean().optional()})
 const load=createServerFn({method:'GET'}).validator(search).handler(async({data})=>{
  setResponseHeaders(new Headers(headers()))
  const bridge=getAuthBridge(reason=>console.info('[adc:admin] session missing',{reason}))
@@ -42,6 +43,13 @@ const load=createServerFn({method:'GET'}).validator(search).handler(async({data}
    stage='bootstrap';result=await bridge.fetchAuthQuery(api.adminPanels.bootstrap,{roomId,skipClaim:true,deferHeavy:liveConvexEnabled()})
   }
   if(result.kind==='mfa')return {mfa:result.mfa} as const
+  if(data.restore||result.kind==='membership'){
+   const verified=result.kind==='ready'||(await bridge.fetchAuthQuery(api.mfa.status,{}))?.verified
+   if(verified){
+    const archivedRooms=await bridge.fetchAuthQuery(api.access.archivedRooms,{})
+    if(data.restore||archivedRooms.length)return {archivedRooms} as const
+   }
+  }
   if(result.kind!=='ready')return {problem:'membership' as const}
   const {identity,dashboard,panels:{metrics,contacts,questions,analytics,access,team,emails,nda}}=result
   const technicalRead=dashboard.capabilities.includes('technical:read')
@@ -111,6 +119,11 @@ const technical=createServerFn({method:'POST'}).validator(z.object({roomId:z.str
   }
   return {snapshot,drafted:data.draft}
  }catch{return null}
+})
+const restoreRoom=createServerFn({method:'POST'}).validator(z.object({roomId:z.string().min(1).max(128),expectedEpoch:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)})).handler(async({data})=>{
+ setResponseHeaders(new Headers(headers()))
+ const bridge=getAuthBridge();if(!bridge||!adminAllowed()||!sameOrigin())return {ok:false}
+ try{return await bridge.fetchAuthMutation(api.access.restoreRoom,{roomId:data.roomId as Id<'rooms'>,expectedEpoch:data.expectedEpoch})}catch{return {ok:false}}
 })
 const mfaCode=z.object({code:z.string().trim().min(6).max(12)})
 const sameOrigin=()=>{const origin=process.env.ADC_APP_ORIGIN;return !!origin&&getRequestHeader('origin')===origin}
@@ -203,7 +216,7 @@ const touch=createServerFn({method:'POST'}).handler(async()=>{
 export const Route=createFileRoute('/admin')({headers,validateSearch:search,beforeLoad:async({search})=>{
  const state=await load({data:search});if(!state)throw redirect({to:'/connexion',search:{next:'/admin'}});return {state}
 },component:Page})
-function Page(){const {state}=Route.useRouteContext();if(state.problem)return <AdminProblem problem={state.problem}/>;if(state.mfa)return <DeferredPanel><MfaGate status={state.mfa} begin={()=>mfaBegin()} confirm={code=>mfaConfirm({data:{code}})} verify={code=>mfaVerify({data:{code}})}/></DeferredPanel>;return <DeferredPanel><AdminTransport loadApplicantPage={input=>applicantPage({data:{...input,roomId:state.dashboard.room.id}})} loadDocumentPage={input=>documentPage({data:{...input,roomId:state.dashboard.room.id}})} uploadImage={f=>uploadImage({data:{...f,roomId:state.dashboard.room.id}})} reviewUrl={documentId=>reviewUrl({data:{roomId:state.dashboard.room.id,documentId}})} createLink={d=>createLink({data:{...d,roomId:state.dashboard.room.id}})} key={state.dashboard.room.id} initial={state} verifySession={()=>verifySession({data:{roomId:state.dashboard.room.id}})} touch={()=>touch()} reload={async()=>{const next=await load({data:{roomId:state.dashboard.room.id}});if(next?.problem==='throttled')throw Error('rate-limit');if(next?.problem==='unavailable')throw Error('Temporary refresh failure');return next&&!next.mfa&&!next.problem?next:null}} command={data=>command({data})} notifications={{load:()=>noticesRead({data:{roomId:state.dashboard.room.id}}),markRead:(noticeId,createdAt)=>noticeRead({data:{roomId:state.dashboard.room.id,noticeId,createdAt}})}} recovery={{read:sectionId=>recoveryRead({data:{roomId:state.dashboard.room.id,sectionId}}),write:(sectionId,baseVersionId,payload,expectedUpdatedAt)=>recoveryWrite({data:{roomId:state.dashboard.room.id,sectionId,baseVersionId,payload,expectedUpdatedAt}}),discard:(sectionId,updatedAt)=>recoveryDiscard({data:{roomId:state.dashboard.room.id,sectionId,updatedAt}})}} sectionHistory={(sectionId,before,versionId)=>sectionHistory({data:{roomId:state.dashboard.room.id,sectionId,before,versionId}})} history={profileId=>history({data:{roomId:state.dashboard.room.id,profileId}})} questionRead={questionId=>questionRead({data:{roomId:state.dashboard.room.id,questionId}})} technical={(key,draft)=>technical({data:{roomId:state.dashboard.room.id,key,draft}})}/></DeferredPanel>}
+function Page(){const {state}=Route.useRouteContext();if(state.problem)return <AdminProblem problem={state.problem}/>;if(state.archivedRooms)return <RoomRecovery rooms={state.archivedRooms} restore={room=>restoreRoom({data:{roomId:room.id,expectedEpoch:room.epoch}})}/>;if(state.mfa)return <DeferredPanel><MfaGate status={state.mfa} begin={()=>mfaBegin()} confirm={code=>mfaConfirm({data:{code}})} verify={code=>mfaVerify({data:{code}})}/></DeferredPanel>;return <DeferredPanel><AdminTransport loadApplicantPage={input=>applicantPage({data:{...input,roomId:state.dashboard.room.id}})} loadDocumentPage={input=>documentPage({data:{...input,roomId:state.dashboard.room.id}})} uploadImage={f=>uploadImage({data:{...f,roomId:state.dashboard.room.id}})} reviewUrl={documentId=>reviewUrl({data:{roomId:state.dashboard.room.id,documentId}})} createLink={d=>createLink({data:{...d,roomId:state.dashboard.room.id}})} key={state.dashboard.room.id} initial={state} verifySession={()=>verifySession({data:{roomId:state.dashboard.room.id}})} touch={()=>touch()} reload={async()=>{const next=await load({data:{roomId:state.dashboard.room.id}});if(next?.problem==='throttled')throw Error('rate-limit');if(next?.problem==='unavailable')throw Error('Temporary refresh failure');return next&&!next.mfa&&!next.problem&&!next.archivedRooms?next:null}} command={data=>command({data})} notifications={{load:()=>noticesRead({data:{roomId:state.dashboard.room.id}}),markRead:(noticeId,createdAt)=>noticeRead({data:{roomId:state.dashboard.room.id,noticeId,createdAt}})}} recovery={{read:sectionId=>recoveryRead({data:{roomId:state.dashboard.room.id,sectionId}}),write:(sectionId,baseVersionId,payload,expectedUpdatedAt)=>recoveryWrite({data:{roomId:state.dashboard.room.id,sectionId,baseVersionId,payload,expectedUpdatedAt}}),discard:(sectionId,updatedAt)=>recoveryDiscard({data:{roomId:state.dashboard.room.id,sectionId,updatedAt}})}} sectionHistory={(sectionId,before,versionId)=>sectionHistory({data:{roomId:state.dashboard.room.id,sectionId,before,versionId}})} history={profileId=>history({data:{roomId:state.dashboard.room.id,profileId}})} questionRead={questionId=>questionRead({data:{roomId:state.dashboard.room.id,questionId}})} technical={(key,draft)=>technical({data:{roomId:state.dashboard.room.id,key,draft}})}/></DeferredPanel>}
 function AdminTransport(props:ComponentProps<typeof AdminRoom>){
  if(!liveConvexEnabled())return <AdminRoom {...props}/>
  return <LiveConvex><SocketAdmin {...props}/></LiveConvex>

@@ -4,7 +4,7 @@ import type { QueryCtx,MutationCtx } from './_generated/server'
 import { internal } from './_generated/api'
 import { v } from 'convex/values'
 import { authComponent } from './auth'
-import {isAdminRoomOpen} from './lib/adminPolicy'
+import {isAdminRoomOpen,canRestoreRoom,hasAdminCapability} from './lib/adminPolicy'
 import { base32Encode,verifyTotp,seal,unseal,sha256Hex,normalizeRecovery } from './lib/totp'
 const ABSOLUTE_TTL=24*3600_000,LOCK_AFTER=5,LOCK_MS=15*60_000,ISSUER='ADC Investor Room'
 function idleMs(){const n=Number(process.env.ADC_ADMIN_IDLE_MINUTES);return Number.isFinite(n)&&n>=15&&n<=480?n*60000:120*60000}
@@ -15,7 +15,11 @@ async function actor(ctx:QueryCtx|MutationCtx){
  if(!user?.emailVerified||!sessionId)return null
  const memberships=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',user._id)).take(101)
  if(memberships.length>100)return null
- for(const m of memberships)if(m.revokedAt===undefined&&isAdminRoomOpen(await ctx.db.get(m.roomId)))return {user,sessionId}
+ for(const m of memberships){
+  const room=await ctx.db.get(m.roomId)
+  if(hasAdminCapability(m,user._id,m.roomId)&&isAdminRoomOpen(room))return {user,sessionId}
+  if(process.env.ADC_STAGING_ADMIN_UI==='true'&&process.env.ADC_STAGING_CMS==='true'&&canRestoreRoom(m,room,user._id))return {user,sessionId}
+ }
  return null
 }
 /** Throws unless the current session carries a valid MFA proof. Used by every privileged admin function. */
