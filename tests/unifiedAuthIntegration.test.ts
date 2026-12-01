@@ -119,6 +119,11 @@ it('a verified invited account claims exact room rights and completes session-bo
  expect(await actor.mutation(api.documents.attestManualReview,attest)).toEqual({ok:true})
  expect(await t.run(ctx=>ctx.db.get(receipt!._id))).toBeNull()
  await expect(actor.mutation(api.documents.attestManualReview,attest)).rejects.toThrow('Invalid scan transition')
+ const archivedArgs={...args,ticket:'c'.repeat(64)}
+ expect(await actor.mutation(api.documents.authorizeReviewDelivery,archivedArgs)).not.toBeNull()
+ await t.mutation(internal.stagingCms.setRoomStatus,{roomId,status:'archived',operatorId:'ops'})
+ expect((await t.fetch('/adc/storage/read',{method:'POST',headers:{authorization:'Bearer '+deliverySecret,'x-adc-ticket':archivedArgs.ticket}})).status).toBe(404)
+ await t.mutation(internal.stagingCms.setRoomStatus,{roomId,status:'draft',operatorId:'ops'})
  const nextArgs={...args,ticket:'b'.repeat(64)}
  expect(await actor.mutation(api.documents.authorizeReviewDelivery,nextArgs)).not.toBeNull()
  await actor.mutation(api.mfa.endSession,{})
