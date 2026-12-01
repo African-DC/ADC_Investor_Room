@@ -8,8 +8,9 @@ async function uploadLargeFile(endpoint:string,file:File,meta:{titleFr:string;ti
  onStage('Vérification du PDF…')
  const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('')
  const payload={...meta,sha256,sizeBytes:file.size}
- const control=(stage:string,extra:object={})=>fetch(endpoint+'&stage='+stage,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,...extra})})
- const begun=await control('begin')
+ const control=(stage:string,extra:object={})=>fetch(endpoint+'&stage='+stage,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,...extra}),signal:AbortSignal.timeout(30000)})
+ async function reliableControl(stage:string,extra:object={}){let res:Response;try{res=await control(stage,extra)}catch{return control(stage,extra)}if([502,503,504].includes(res.status)){await res.body?.cancel().catch(()=>{});return control(stage,extra)}return res}
+ const begun=await reliableControl('begin')
  if(begun.status===201)return begun
  if(begun.status===409)throw Error('Un transfert est encore en cours. Réessayez dans quelques minutes.')
  if(!begun.ok)return begun
@@ -18,10 +19,11 @@ async function uploadLargeFile(endpoint:string,file:File,meta:{titleFr:string;ti
  const target=new URL(result.target)
  if(target.pathname!=='/adc/storage/upload'||target.search||target.hash||target.username||target.password||target.protocol!=='https:'&&!(target.protocol==='http:'&&['localhost','127.0.0.1'].includes(target.hostname)))throw Error('Destination indisponible.')
  onStage('Transfert sécurisé…')
- const transferred=await fetch(target,{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',headers:{'Content-Type':'application/pdf','x-adc-upload-ticket':result.ticket},body:file,signal:AbortSignal.timeout(180000)})
+ let transferred:Response
+ try{transferred=await fetch(target,{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',headers:{'Content-Type':'application/pdf','x-adc-upload-ticket':result.ticket},body:file,signal:AbortSignal.timeout(180000)})}catch{throw Error('Transfert interrompu. Réessayez : si le PDF a été reçu, il sera récupéré sans renvoi.')}
  if(transferred.status!==201)return transferred
  onStage('Enregistrement du brouillon…')
- return control('finish',{ticket:result.ticket})
+ return reliableControl('finish',{ticket:result.ticket})
 }
 export type UploadedDocument={id:string;titleFr:string;titleEn:string;status:'draft'}
 type Row={id:number;uploadKey:string;file:File;titleFr:string;titleEn:string;manualFr:boolean;manualEn:boolean;translatedFrom?:string;document?:UploadedDocument;state:'ready'|'uploading'|'success'|'failed'|'unattached';translation:'idle'|'working'|'suggested'|'unavailable';error?:string;stage?:string}

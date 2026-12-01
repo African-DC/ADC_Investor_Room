@@ -215,3 +215,29 @@ test('6 MiB PDF uses ticket control and raw private transfer, then attaches the 
  await expect(page.locator('[data-document-id="large-private-fixture"] .bk-doc')).toBeVisible()
  expect(seen).toEqual(['begin','transfer','finish'])
 })
+
+test('large upload retries uncertain final registration without resending PDF bytes',async({page})=>{
+ test.setTimeout(90000);await page.setViewportSize({width:390,height:844})
+ const ticket='cd'.repeat(32),target='https://fixture.convex.site/adc/storage/upload'
+ let begins=0,transfers=0,finishes=0,key=''
+ await page.route('**/api/documents/upload?roomId=*&stage=*',async route=>{
+  const stage=new URL(route.request().url()).searchParams.get('stage'),meta=route.request().postDataJSON()
+  if(stage==='begin'){begins++;key=meta.uploadKey;await route.fulfill({status:200,json:{ok:true,ticket,target}})}
+  else{finishes++;expect(meta.ticket).toBe(ticket);expect(meta.uploadKey).toBe(key)
+   if(finishes===1)await route.fulfill({status:503,json:{ok:false}})
+   else await route.fulfill({status:201,json:{ok:true,documentId:'recovered-large-fixture'}})
+  }
+ })
+ await page.route(target,async route=>{
+  if(route.request().method()==='OPTIONS'){await route.fulfill({status:204,headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'POST','Access-Control-Allow-Headers':'content-type,x-adc-upload-ticket'}});return}
+  transfers++;await route.fulfill({status:201,headers:{'Access-Control-Allow-Origin':'*'}})
+ })
+ await page.goto('/dev-preview?state=admin#pages')
+ await page.getByRole('button',{name:'Importer un document',exact:true}).click()
+ const picker=page.getByLabel('Choisir des fichiers PDF');await expect(picker).toBeEnabled()
+ const bytes=Buffer.alloc(6*1024*1024,32);bytes.write('%PDF-1.4\nfixture')
+ await picker.setInputFiles({name:'Rapport technique.pdf',mimeType:'application/pdf',buffer:bytes})
+ await page.getByRole('button',{name:'Importer et joindre',exact:true}).click()
+ await expect(page.locator('[data-document-id="recovered-large-fixture"] .bk-doc')).toBeVisible()
+ expect({begins,transfers,finishes}).toEqual({begins:1,transfers:1,finishes:2})
+})

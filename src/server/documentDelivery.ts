@@ -2,7 +2,8 @@ import {createHash,randomBytes} from 'node:crypto'
 import {getAuthBridge} from '../lib/auth-server'
 import {api} from '../../convex/_generated/api'
 import type {Id} from '../../convex/_generated/dataModel'
-import {MAX_UPLOAD,isPdf} from '../features/documents/uploadRules'
+import {MAX_UPLOAD} from '../features/documents/uploadRules'
+import {readPdfBytes} from '../features/documents/readPdfBytes'
 const headers={'Cache-Control':'private, no-store, max-age=0','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex, nofollow','Cross-Origin-Resource-Policy':'same-origin','X-Frame-Options':'SAMEORIGIN','Content-Security-Policy':"default-src 'none'; frame-ancestors 'self'; sandbox"}
 const denied=()=>new Response('Document unavailable',{status:404,headers})
 export async function deliverDocument(request:Request){
@@ -17,9 +18,8 @@ export async function deliverDocument(request:Request){
   const target=new URL('/adc/storage/read',site)
   if(target.protocol!=='https:'&&!(target.protocol==='http:'&&['localhost','127.0.0.1'].includes(target.hostname)))return denied()
   const result=await fetch(target,{method:'POST',headers:{Authorization:'Bearer '+secret,'x-adc-ticket':ticket},redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000)})
-  if(!result.ok||Number(result.headers.get('content-length'))!==file.sizeBytes||result.headers.get('content-type')!=='application/pdf')return denied()
-  const bytes=new Uint8Array(await result.arrayBuffer())
-  if(bytes.length!==file.sizeBytes||createHash('sha256').update(bytes).digest('hex')!==file.sha256||!isPdf(bytes))return denied()
+  const bytes=await readPdfBytes(result,file.sizeBytes)
+  if(createHash('sha256').update(bytes).digest('hex')!==file.sha256)return denied()
   // Verify the complete file before releasing any bytes, then stream to bypass Vercel's buffered response ceiling.
   const chunkSize=256*1024;let offset=0
   const body=new ReadableStream<Uint8Array>({pull(controller){if(offset>=bytes.length){controller.close();return}const end=Math.min(offset+chunkSize,bytes.length);controller.enqueue(bytes.subarray(offset,end));offset=end}})
