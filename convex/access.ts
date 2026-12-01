@@ -89,7 +89,7 @@ export const setRoomStatus=mutation({args:{roomId:v.id('rooms'),status:v.union(v
  const {user,membership}=await admin(ctx,a.roomId,'content:review');const room=await ctx.db.get(a.roomId);if(!room)throw new Error('Unavailable')
  if((a.status==='archived'||room.status==='archived')&&!membership.capabilities.includes('access:manage'))throw Error('Unauthorized')
  if(room.status==='archived'&&a.status==='published')throw Error('Restore the room to draft first')
- await ctx.db.patch(room._id,{status:a.status});await ctx.db.insert('auditLogs',{actorId:user._id,event:'room.'+a.status,resourceId:room._id,at:Date.now()});return {ok:true}
+ await ctx.db.patch(room._id,{status:a.status,...(a.status==='archived'?{adminInvitationEpoch:(room.adminInvitationEpoch??0)+1}:{})});await ctx.db.insert('auditLogs',{actorId:user._id,event:'room.'+a.status,resourceId:room._id,at:Date.now()});return {ok:true}
 }})
 export async function readAccess(ctx:QueryCtx,a:{roomId:Id<'rooms'>}){
  const now=Date.now()
