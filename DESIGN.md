@@ -37,3 +37,5 @@ Investor library: a compact bilingual load-more button under the existing docume
 Administrative PDF library: compact labelled title/category/status controls, explicit submit/reset, cursor navigation with current lot and displayed count. Empty intermediate lots explain continuation; loading/error states do not pretend a zero result. Legacy selectors expose a visible 100-row limitation until individually migrated.
 
 Page document selector: retain the quick recent-document select and add a collapsible inline library search, with labeled filters, explicit loading/error/empty-lot states, previous/next and accessible document selection. Keep the editor and upload actions in place; do not navigate away or auto-save merely from opening search.
+
+Batch import progress: one compact native progress element labeled confirmed storage bytes; show measured completion and separate in-flight status. Preserve failure rows and retry keys, never equate a transmitted byte with a saved draft.

@@ -241,3 +241,25 @@ test('large upload retries uncertain final registration without resending PDF by
  await expect(page.locator('[data-document-id="recovered-large-fixture"] .bk-doc')).toBeVisible()
  expect({begins,transfers,finishes}).toEqual({begins:1,transfers:1,finishes:2})
 })
+
+test('batch progress counts only server-confirmed bytes and leaves failed files retryable',async({page})=>{
+ test.setTimeout(90000);await page.setViewportSize({width:390,height:844})
+ let calls=0
+ await page.route('**/api/documents/upload?roomId=*',async route=>{
+  calls++;await route.fulfill({status:calls===2?503:201,json:calls===2?{ok:false}:{ok:true,documentId:'progress-fixture-'+calls}})
+ })
+ await page.goto('/dev-preview?state=admin#documents')
+ const chooser=page.getByLabel('Choisir des fichiers PDF');await expect(chooser).toBeEnabled()
+ await chooser.setInputFiles([pdf('Rapport technique 2025.pdf'),pdf('Rapport technique 2026.pdf')])
+ const progress=page.getByRole('progressbar',{name:'Octets des PDF confirmés en stockage'})
+ await expect(progress).toHaveJSProperty('value',0)
+ await page.getByRole('button',{name:'Importer le lot (2)',exact:true}).click()
+ await expect(page.getByText('1 / 2 PDF importé(s) · 1 prêt(s) · 0 à corriger',{exact:true})).toBeVisible()
+ await expect(progress).toHaveJSProperty('value',Buffer.byteLength('%PDF-1.4\nfixture'))
+ await expect(page.locator('.du-progress')).toContainText('50 %')
+ await page.getByRole('button',{name:'Importer en brouillon',exact:true}).click()
+ await expect(page.getByText('2 / 2 PDF importé(s) · 0 prêt(s) · 0 à corriger',{exact:true})).toBeVisible()
+ await expect(page.locator('.du-progress')).toContainText('100 %')
+ expect(calls).toBe(3)
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
+})

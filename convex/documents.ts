@@ -203,6 +203,8 @@ export const completeUpload=mutation({args:{...uploadFields,storageId:v.id('_sto
  if(a.sizeBytes>MAX_MULTIPART_UPLOAD)throw Error('Use private upload ticket')
  return await registerUpload(ctx,a,user._id)
 }})
+const LARGE_TICKET_MS=5*60*1000
+const STORED_RECEIPT_MS=60*60*1000
 const largeTicketResult=v.union(v.object({status:v.literal('confirmed'),documentId:v.id('documents')}),v.object({status:v.literal('ready'),ticket:v.string()}),v.object({status:v.literal('busy')}))
 function largeMeta(a:UploadMeta){validateUploadAttempt(a);if(!a.uploadKey||a.sizeBytes<=MAX_MULTIPART_UPLOAD)throw Error('Unavailable');return a.uploadKey}
 function matchesTicket(t:Doc<'documentUploadTickets'>,a:UploadMeta){return t.roomId===a.roomId&&t.uploadKey===a.uploadKey&&t.metadata===uploadMetadata(a)&&t.sizeBytes===a.sizeBytes&&t.sha256===a.sha256}
@@ -223,10 +225,10 @@ export const beginLargeUpload=mutation({
    if(prior.state==='receiving'&&prior.expiresAt>Date.now())return {status:'busy'}
    await ctx.db.delete(prior._id)
   }
-  const active=await ctx.db.query('documentUploadTickets').withIndex('by_room_author_key',q=>q.eq('roomId',a.roomId).eq('authorId',user._id)).take(21)
+  const active=await ctx.db.query('documentUploadTickets').withIndex('by_room_author_expiry',q=>q.eq('roomId',a.roomId).eq('authorId',user._id).gt('expiresAt',Date.now())).take(20)
   if(active.length>=20)return {status:'busy'}
   if(await ctx.db.query('documentUploadTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique())throw Error('Unavailable')
-  await ctx.db.insert('documentUploadTickets',{ticket:a.ticket,roomId:a.roomId,authorId:user._id,uploadKey:key,metadata:uploadMetadata(a),sha256:a.sha256,sizeBytes:a.sizeBytes,origin:a.origin,state:'ready',expiresAt:Date.now()+5*60*1000})
+  await ctx.db.insert('documentUploadTickets',{ticket:a.ticket,roomId:a.roomId,authorId:user._id,uploadKey:key,metadata:uploadMetadata(a),sha256:a.sha256,sizeBytes:a.sizeBytes,origin:a.origin,state:'ready',expiresAt:Date.now()+LARGE_TICKET_MS})
   return {status:'ready',ticket:a.ticket}
  }})
 export const claimLargeUpload=internalMutation({
@@ -237,7 +239,7 @@ export const claimLargeUpload=internalMutation({
   if(!t||t.state!=='ready'||t.expiresAt<=Date.now()||t.origin!==a.origin||t.sizeBytes<=MAX_MULTIPART_UPLOAD||t.sizeBytes>MAX_UPLOAD)return null
   const room=await ctx.db.get(t.roomId),membership=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',t.authorId).eq('roomId',t.roomId)).unique()
   if(!room||room.status==='archived'||!hasAdminCapability(membership,t.authorId,t.roomId,'content:edit'))return null
-  await ctx.db.patch(t._id,{state:'receiving'})
+  await ctx.db.patch(t._id,{state:'receiving',expiresAt:Date.now()+LARGE_TICKET_MS})
   return {sizeBytes:t.sizeBytes}
  }})
 export const recordLargeUpload=internalMutation({
@@ -245,9 +247,12 @@ export const recordLargeUpload=internalMutation({
  handler:async(ctx,a)=>{
   const t=await ctx.db.query('documentUploadTickets').withIndex('by_ticket',q=>q.eq('ticket',a.ticket)).unique()
   if(!t||t.state!=='receiving'||t.expiresAt<=Date.now())return false
+  if(process.env.ADC_CONVEX_UPLOAD_ENABLED!=='true')return false
+  const room=await ctx.db.get(t.roomId),membership=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',t.authorId).eq('roomId',t.roomId)).unique()
+  if(!room||room.status==='archived'||!hasAdminCapability(membership,t.authorId,t.roomId,'content:edit'))return false
   const m=await ctx.db.system.get(a.storageId)
   if(!m||m.size!==t.sizeBytes||m.contentType!=='application/pdf'||!storageShaMatches(m.sha256,t.sha256))return false
-  await ctx.db.patch(t._id,{state:'stored',storageId:a.storageId})
+  await ctx.db.patch(t._id,{state:'stored',storageId:a.storageId,expiresAt:Date.now()+STORED_RECEIPT_MS})
   return true
  }})
 export const abandonLargeUpload=internalMutation({
