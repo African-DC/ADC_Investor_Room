@@ -16,7 +16,7 @@ export const createRoom=internalMutation({args:{name:v.string(),organizationId:v
 }})
 export const setRoomStatus=internalMutation({args:{roomId:v.id('rooms'),status:v.union(v.literal('draft'),v.literal('published'),v.literal('archived')),operatorId:v.string()},handler:async(ctx,a)=>{
  staging();const actor=text(a.operatorId,200);const room=await ctx.db.get(a.roomId);if(!room)throw new Error('Unavailable')
- await ctx.db.patch(room._id,{status:a.status});await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.room.'+a.status,resourceId:room._id,at:Date.now()})
+ await ctx.db.patch(room._id,{status:a.status,...(a.status==='archived'?{adminInvitesInvalidBefore:Date.now()}: {})});await ctx.db.insert('auditLogs',{actorId:actor,event:'staging.room.'+a.status,resourceId:room._id,at:Date.now()})
 }})
 export const setNda=internalMutation({args:{roomId:v.id('rooms'),version:v.string(),textFr:v.string(),textEn:v.string(),operatorId:v.string()},handler:async(ctx,a)=>{
  staging();const actor=text(a.operatorId,200);const room=await ctx.db.get(a.roomId);if(!room)throw new Error('Unavailable')
