@@ -154,8 +154,11 @@ export const claim=internalMutation({args:{id:v.id('emailOutbox')},handler:async
   const now=Date.now(),window=await ctx.db.query('adminInviteOtpWindows').withIndex('by_email',q=>q.eq('email',row.to)).unique()
   if(window&&window.holdUntil>now){
    // Deferral is not a delivery attempt; keep the retry budget intact.
-   await ctx.db.patch(row._id,{nextAttemptAt:window.holdUntil})
-   await ctx.scheduler.runAfter(window.holdUntil-now,internal.outbox.deliver,{id:row._id})
+   // Recheck at most once per minute so a settled or cancelled reservation
+   // can shorten the initial conservative crash window.
+   const next=Math.min(window.holdUntil,now+60_000)
+   await ctx.db.patch(row._id,{nextAttemptAt:next})
+   await ctx.scheduler.runAfter(next-now,internal.outbox.deliver,{id:row._id})
    return null
   }
   const reservation={email:row.to,ownerId:row._id,attempt:row.attempts+1,holdUntil:now+OTP_CRASH_WINDOW_MS}
