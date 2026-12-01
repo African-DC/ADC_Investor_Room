@@ -97,12 +97,34 @@ it('a verified invited account claims exact room rights and completes session-bo
  expect(await actor.mutation(api.documents.authorizeReviewDelivery,args)).toEqual({sha256:digest,sizeBytes:bytes.length,mime:'application/pdf'})
  expect(await actor.mutation(api.documents.authorizeReviewDelivery,args)).toBeNull()
  const read=()=>t.fetch('/adc/storage/read',{method:'POST',headers:{authorization:'Bearer '+deliverySecret,'x-adc-ticket':args.ticket}})
+ vi.stubEnv('ADC_MANUAL_SCAN_ALLOWED','true')
+ const attest={roomId,documentId,sha256:digest,verdict:'clean' as const}
+ const complete={ticket:args.ticket,deliverySecret,sha256:digest}
+ await expect(actor.mutation(api.documents.attestManualReview,attest)).rejects.toThrow('Verified review delivery required')
+ expect(await actor.mutation(api.documents.completeReviewDelivery,complete)).toBe(false)
  const response=await read();expect(response.status).toBe(200);expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes)
  expect((await read()).status).toBe(404)
- expect(await actor.mutation(api.documents.authorizeReviewDelivery,args)).not.toBeNull()
+ await expect(actor.mutation(api.documents.attestManualReview,attest)).rejects.toThrow('Verified review delivery required')
+ expect(await actor.mutation(api.documents.completeReviewDelivery,{...complete,deliverySecret:'wrong'})).toBe(false)
+ expect(await actor.mutation(api.documents.completeReviewDelivery,{...complete,sha256:'0'.repeat(64)})).toBe(false)
+ await expect(other.mutation(api.documents.completeReviewDelivery,complete)).rejects.toThrow()
+ expect(await actor.mutation(api.documents.completeReviewDelivery,complete)).toBe(true)
+ expect(await actor.mutation(api.documents.completeReviewDelivery,complete)).toBe(false)
+ expect((await read()).status).toBe(404)
+ // An expired receipt is denied even before the scheduled purge.
+ const receipt=await t.run(ctx=>ctx.db.query('documentDeliveryTickets').withIndex('by_ticket',q=>q.eq('ticket',args.ticket)).unique())
+ await t.run(ctx=>ctx.db.patch(receipt!._id,{expiresAt:Date.now()-1}))
+ await expect(actor.mutation(api.documents.attestManualReview,attest)).rejects.toThrow('Verified review delivery required')
+ await t.run(ctx=>ctx.db.patch(receipt!._id,{expiresAt:Date.now()+60000}))
+ expect(await actor.mutation(api.documents.attestManualReview,attest)).toEqual({ok:true})
+ expect(await t.run(ctx=>ctx.db.get(receipt!._id))).toBeNull()
+ await expect(actor.mutation(api.documents.attestManualReview,attest)).rejects.toThrow('Invalid scan transition')
+ const nextArgs={...args,ticket:'b'.repeat(64)}
+ expect(await actor.mutation(api.documents.authorizeReviewDelivery,nextArgs)).not.toBeNull()
  await actor.mutation(api.mfa.endSession,{})
- expect((await read()).status).toBe(404)
- expect((await read()).status).toBe(404)
+ const readNext=()=>t.fetch('/adc/storage/read',{method:'POST',headers:{authorization:'Bearer '+deliverySecret,'x-adc-ticket':nextArgs.ticket}})
+ expect((await readNext()).status).toBe(404)
+ expect((await readNext()).status).toBe(404)
 })
 
 it('authorized admin updates an existing member without re-invitation, preserves unrelated rights and rejects unauthorized changes',async()=>{
