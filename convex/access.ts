@@ -9,6 +9,7 @@ import { admin } from './admin'
 import { identity } from './portal'
 import { sha256Hex } from './lib/totp'
 import { enqueue } from './outbox'
+import {roomCredentialOpen} from './lib/adminPolicy'
 const capability=v.union(v.literal('room:read'),v.literal('section:read'),v.literal('document:read'),v.literal('document:download'))
 const target=v.object({capability,resourceId:v.optional(v.string())})
 type Target={capability:'room:read'|'section:read'|'document:read'|'document:download';resourceId?:string}
@@ -94,8 +95,9 @@ export const setRoomStatus=mutation({args:{roomId:v.id('rooms'),status:v.union(v
 export async function readAccess(ctx:QueryCtx,a:{roomId:Id<'rooms'>}){
  const now=Date.now()
  const groups=await ctx.db.query('investorGroups').withIndex('by_room',q=>q.eq('roomId',a.roomId)).take(200)
+ const room=await ctx.db.get(a.roomId)
  const links=await ctx.db.query('accessLinks').withIndex('by_room',q=>q.eq('roomId',a.roomId)).order('desc').take(200)
- return {groups:groups.map(g=>({id:g._id,name:g.name,profileIds:g.profileIds})),links:links.map(l=>({id:l._id,label:l.label,targets:l.targets,email:l.email??null,startsAt:l.startsAt,expiresAt:l.expiresAt,grantUntil:l.grantUntil??null,maxUses:l.maxUses,uses:l.uses,active:!l.revokedAt&&l.startsAt<=now&&l.expiresAt>now&&l.uses<l.maxUses,revoked:!!l.revokedAt}))}
+ return {groups:groups.map(g=>({id:g._id,name:g.name,profileIds:g.profileIds})),links:links.map(l=>({id:l._id,label:l.label,targets:l.targets,email:l.email??null,startsAt:l.startsAt,expiresAt:l.expiresAt,grantUntil:l.grantUntil??null,maxUses:l.maxUses,uses:l.uses,active:roomCredentialOpen(room,l)&&l.revokedAt===undefined&&l.startsAt<=now&&l.expiresAt>now&&l.uses<l.maxUses,revoked:!!l.revokedAt}))}
 }
 export const overview=query({args:{roomId:v.id('rooms')},handler:async(ctx,a)=>{await admin(ctx,a.roomId,'access:manage');return readAccess(ctx,a)}})
 // ---- Time-limited links ----
@@ -107,7 +109,8 @@ export const storeLink=internalMutation({args:{roomId:v.id('rooms'),tokenHash:v.
  if(a.email!==undefined&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a.email))throw new Error('Invalid email')
  await checkTargets(ctx,a.roomId,a.targets)
  if(!a.targets.some(t=>t.capability==='room:read'))throw new Error('Room entry required')
- const id=await ctx.db.insert('accessLinks',{...a,label:clean(a.label,120),email:a.email?.toLowerCase(),uses:0,createdBy:user._id,createdAt:now})
+ const room=await ctx.db.get(a.roomId);if(!room||room.status==='archived')throw Error('Unavailable')
+ const id=await ctx.db.insert('accessLinks',{...a,roomEpoch:room.adminInvitationEpoch??0,label:clean(a.label,120),email:a.email?.toLowerCase(),uses:0,createdBy:user._id,createdAt:now})
  await ctx.db.insert('auditLogs',{actorId:user._id,event:'access.link_created',resourceId:id,at:now});return id
 }})
 /** Token is generated with real randomness in an action, returned once, and only its SHA-256 is stored. */
@@ -130,7 +133,7 @@ export const storeInvestorInvite=internalMutation({args:{roomId:v.id('rooms'),la
  if(!/^[a-f0-9]{64}$/.test(a.tokenHash)||!/^[A-Za-z0-9_-]{40,60}$/.test(a.token)||await sha256Hex(a.token)!==a.tokenHash)throw Error('Invalid token')
  await checkTargets(ctx,a.roomId,a.targets)
  if(!a.targets.some(t=>t.capability==='room:read'))throw Error('Room entry required')
- const id=await ctx.db.insert('accessLinks',{roomId:a.roomId,tokenHash:a.tokenHash,label:clean(a.label,120),targets:a.targets,email,startsAt:a.startsAt,expiresAt:a.expiresAt,grantUntil:a.grantUntil,maxUses:1,uses:0,createdBy:user._id,createdAt:now})
+ const id=await ctx.db.insert('accessLinks',{roomId:a.roomId,roomEpoch:room.adminInvitationEpoch??0,tokenHash:a.tokenHash,label:clean(a.label,120),targets:a.targets,email,startsAt:a.startsAt,expiresAt:a.expiresAt,grantUntil:a.grantUntil,maxUses:1,uses:0,createdBy:user._id,createdAt:now})
  const queued=await enqueue(ctx,{key:'investor_invite:'+id,kind:'investor_invite',to:email,roomId:a.roomId,inviteToken:a.token,vars:{room:room.name}})
  if(!queued)throw Error('Email unavailable')
  await ctx.db.insert('auditLogs',{actorId:user._id,event:'investor.invite_created',resourceId:id,at:now})
@@ -156,7 +159,7 @@ export async function redeemCore(ctx:MutationCtx,user:{_id:string;email:string;n
  if(!/^[A-Za-z0-9_-]{40,60}$/.test(a.token))return {ok:false,reason:'invalid'}
  const hash=await sha256Hex(a.token),now=Date.now()
  const link=await ctx.db.query('accessLinks').withIndex('by_token',q=>q.eq('tokenHash',hash)).unique()
- if(!link||link.revokedAt)return {ok:false,reason:'invalid'}
+ if(!link||link.revokedAt!==undefined||!roomCredentialOpen(await ctx.db.get(link.roomId),link))return {ok:false,reason:'invalid'}
  if(now<link.startsAt)return {ok:false,reason:'notyet'}
  if(now>=link.expiresAt)return {ok:false,reason:'expired'}
  if(link.email&&link.email!==user.email.trim().toLowerCase())return {ok:false,reason:'email'}
