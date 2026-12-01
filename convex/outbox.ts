@@ -18,9 +18,9 @@ type Kind='request_received'|'new_request'|'access_granted'|'document_published'
 const site=()=>process.env.SITE_URL??'https://dataroom.africandigitconsulting.com'
 function render(kind:Kind,vars:Record<string,string>){
  switch(kind){
-  case 'request_received':return {subject:'ADC Investor Room — Demande d’accès reçue',...transactionalEmail(site(),{kicker:'ESPACE PRIVÉ · INVESTISSEURS',title:'Votre demande est entre de bonnes mains.',lead:`Merci ${vars.name}. L’équipe d’African Digit Consulting examine votre demande d’accès. Vous recevrez un e-mail dès qu’elle sera validée.`,en:'Thank you. ADC is reviewing your access request; you will be notified once it is approved.'})}
-  case 'new_request':return {subject:'Nouvelle demande d’accès — '+vars.name,...transactionalEmail(site(),{kicker:'ADMINISTRATION ADC',title:'Nouvelle demande d’accès.',lead:`${vars.name} (${vars.email}${vars.organization?' · '+vars.organization:''}) demande l’accès à la salle « ${vars.room} ».`,cta:{label:'Examiner la demande',path:'/admin#access'},note:'Notification interne ADC.'})}
-  case 'access_granted':return {subject:'ADC Investor Room — Votre accès est ouvert',...transactionalEmail(site(),{kicker:'ESPACE PRIVÉ · INVESTISSEURS',title:'Votre accès est ouvert.',lead:`Bonjour ${vars.name}, African Digit Consulting vous a ouvert l’accès à « ${vars.room} »${vars.until?' jusqu’au '+vars.until:''}.`,cta:{label:'Entrer dans la Data Room',path:'/connexion?next=%2Finvestor'},en:'Your access to the ADC data room is now open.'})}
+  case 'request_received':return {subject:'ADC Investor Room — Demande d’accès reçue',...transactionalEmail(site(),{kicker:'ESPACE PRIVÉ · INVESTISSEURS',title:'Votre demande est entre de bonnes mains.',lead:'L’équipe d’African Digit Consulting examine votre demande d’accès. Connectez-vous à votre espace privé pour suivre les informations disponibles.',en:'Thank you. ADC is reviewing your access request; you will be notified once it is approved.'})}
+  case 'new_request':return {subject:'ADC Investor Room — Nouvelle demande d’accès',...transactionalEmail(site(),{kicker:'ADMINISTRATION ADC',title:'Nouvelle demande d’accès.',lead:'Une demande d’accès est disponible dans votre espace d’administration. Connectez-vous pour la consulter selon vos permissions.',cta:{label:'Examiner la demande',path:'/admin#access'},note:'Notification interne ADC.'})}
+  case 'access_granted':return {subject:'ADC Investor Room — Mise à jour de votre accès',...transactionalEmail(site(),{kicker:'ESPACE PRIVÉ · INVESTISSEURS',title:'Votre accès a évolué.',lead:'Connectez-vous à votre espace privé pour vérifier vos accès actuels et les éventuelles conditions à remplir.',cta:{label:'Entrer dans la Data Room',path:'/connexion?next=%2Finvestor'},en:'Sign in to your private space to check your current access and any outstanding requirements.'})}
   case 'document_published':return {subject:'ADC Investor Room — Nouvelle information',...transactionalEmail(site(),{kicker:'ESPACE PRIVÉ · INVESTISSEURS',title:'Une mise à jour vous attend.',lead:'Connectez-vous à votre espace privé pour consulter les informations actuellement accessibles.',cta:{label:'Ouvrir mon espace',path:'/connexion?next=%2Finvestor'},en:'Sign in to your private space to view the information currently available to you.'})}
   case 'qa_answer':return {subject:'ADC a répondu à votre question',...transactionalEmail(site(),{kicker:'QUESTIONS & RÉPONSES',title:'Vous avez une réponse.',lead:'Une réponse est disponible dans votre espace privé. Connectez-vous pour consulter les échanges auxquels vous avez accès.',cta:{label:'Lire la réponse',path:'/connexion?next=%2Finvestor'},en:'ADC answered your question. Read it securely in the data room.'})}
   case 'investor_invite':return {subject:'Invitation privée — ADC Investor Room',...transactionalEmail(site(),{kicker:'INVITATION · INVESTISSEURS',title:'Votre invitation est prête.',lead:'African Digit Consulting vous invite dans une salle privée. Le lien personnel sera généré lors de l’envoi.',note:'Ne transmettez pas cette invitation.'})}
@@ -36,10 +36,62 @@ export async function enqueue(ctx:MutationCtx,o:{key:string;kind:Kind;to:string;
  await ctx.scheduler.runAfter(0,internal.outbox.deliver,{id});return id
 }
 export async function emailOf(ctx:MutationCtx,authUserId:string){const u=await authComponent.getAnyUserById(ctx,authUserId).catch(()=>null);return u?{email:u.email,name:u.name}:null}
+// Bound the fan-out; no partial recipient list on overflow.
 export async function adminRecipients(ctx:MutationCtx,roomId:Id<'rooms'>){
- const out:{email:string;name:string}[]=[]
- for(const m of await ctx.db.query('stagingAdminMemberships').withIndex('by_room',q=>q.eq('roomId',roomId)).collect()){if(m.revokedAt||!m.capabilities.some(c=>c==='access:manage'||c==='investors:read'))continue;const u=await emailOf(ctx,m.authUserId);if(u)out.push(u)}
+ const memberships=await ctx.db.query('stagingAdminMemberships').withIndex('by_room',q=>q.eq('roomId',roomId)).take(101)
+ if(memberships.length>100)return []
+ const out:{email:string;authUserId:string}[]=[]
+ for(const m of memberships){
+  if(m.revokedAt!==undefined||!m.capabilities.some(c=>c==='access:manage'||c==='investors:read'))continue
+  const user=await authComponent.getAnyUserById(ctx,m.authUserId).catch(()=>null)
+  if(user?.emailVerified)out.push({email:user.email.trim().toLowerCase(),authUserId:m.authUserId})
+ }
  return out
+}
+// Use the exact originating grant and current verified identity. Room listing deliberately
+// permits an outstanding NDA; section access still requires its current NDA and scope.
+async function accessNoticeAllowed(ctx:MutationCtx,row:Doc<'emailOutbox'>){
+ if(!row.roomId)return false
+ const [prefix,grantKey,...extra]=row.key.split(':')
+ if(prefix==='smoke'&&!extra.length&&/^\d+$/.test(grantKey??''))return process.env.ADC_STAGING_CMS==='true'&&process.env.ADC_STAGING_ADMIN_UI==='true'&&!!await ctx.db.get(row.roomId)
+ if(process.env.ADC_CONVEX_PORTAL_ENABLED!=='true'||prefix!=='access_granted'||extra.length||!grantKey)return false
+ const grantId=ctx.db.normalizeId('accessGrants',grantKey)
+ const grant=grantId?await ctx.db.get(grantId):null,room=await ctx.db.get(row.roomId),now=Date.now()
+ if(!grant||!room||grant.roomId!==room._id||grant.effect!=='allow'||grant.revokedAt!==undefined||(grant.startsAt!==undefined&&grant.startsAt>now)||(grant.expiresAt!==undefined&&grant.expiresAt<=now))return false
+ if(grant.capability!=='room:read'&&grant.capability!=='section:read')return false
+ const user=await authComponent.getAnyUserById(ctx,grant.authUserId)
+ if(!user?.emailVerified||user.email.trim().toLowerCase()!==row.to)return false
+ const grants=await grantsFor(ctx,grant.authUserId,room._id)
+ if(!permits(grant.authUserId,room,grants,now,'room:read',undefined,undefined,true))return false
+ if(grant.capability==='room:read')return grant.resourceId===undefined
+ const sectionId=grant.resourceId?ctx.db.normalizeId('sections',grant.resourceId):null
+ const section=sectionId?await ctx.db.get(sectionId):null
+ if(!section||section.roomId!==room._id||!section.publishedVersionId)return false
+ const version=await ctx.db.get(section.publishedVersionId)
+ if(!version||version.roomId!==room._id||version.sectionId!==section._id||version.state!=='published')return false
+ const nda=await acceptance(ctx,grant.authUserId,room._id,room.ndaVersion)
+ return permits(grant.authUserId,room,grants,now,'section:read',section._id,nda)
+}
+// Request acknowledgements and administrator notices share an exact applicant/room binding.
+async function requestNoticeAllowed(ctx:MutationCtx,row:Doc<'emailOutbox'>){
+ if(!row.roomId)return false
+ const [prefix,roomKey,profileKey,recipientId,...extra]=row.key.split(':')
+ if(prefix!==row.kind||roomKey!==row.roomId||!profileKey||extra.length)return false
+ const room=await ctx.db.get(row.roomId),profileId=ctx.db.normalizeId('investorProfiles',profileKey)
+ if(!room||room.status!=='published'||!profileId)return false
+ const profile=await ctx.db.get(profileId),link=await ctx.db.query('roomApplicants').withIndex('by_room_profile',q=>q.eq('roomId',room._id).eq('profileId',profileId)).unique()
+ if(!profile||!link)return false
+ if(row.kind==='request_received'){
+  if(recipientId!==undefined)return false
+  const user=await authComponent.getAnyUserById(ctx,profile.authUserId)
+  return !!user?.emailVerified&&user.email.trim().toLowerCase()===row.to
+ }
+ // Legacy email-keyed admin notices cannot prove the original recipient's identity.
+ if(!recipientId||recipientId.includes('@')||process.env.ADC_STAGING_ADMIN_UI!=='true'||process.env.ADC_STAGING_CMS!=='true')return false
+ const membership=await ctx.db.query('stagingAdminMemberships').withIndex('by_user_room',q=>q.eq('authUserId',recipientId).eq('roomId',room._id)).unique()
+ if(!membership||membership.revokedAt!==undefined||!membership.capabilities.some(c=>c==='access:manage'||c==='investors:read'))return false
+ const user=await authComponent.getAnyUserById(ctx,recipientId)
+ return !!user?.emailVerified&&user.email.trim().toLowerCase()===row.to
 }
 // Verify the same effective room/document/NDA policy as the investor portal.
 export async function documentNoticeRecipient(ctx:MutationCtx,roomId:Id<'rooms'>,versionId:Id<'documentVersions'>,authUserId:string){
@@ -71,6 +123,11 @@ export async function qaNoticeRecipient(ctx:MutationCtx,roomId:Id<'rooms'>,quest
 export const claim=internalMutation({args:{id:v.id('emailOutbox')},handler:async(ctx,a)=>{
  const row=await ctx.db.get(a.id);if(!row||row.status!=='pending'||row.nextAttemptAt>Date.now()+1000)return null
  let content={subject:row.subject,html:row.html,text:row.text}
+ if(row.kind==='access_granted'||row.kind==='request_received'||row.kind==='new_request'){
+  content=render(row.kind,{})
+  const allowed=await (row.kind==='access_granted'?accessNoticeAllowed(ctx,row):requestNoticeAllowed(ctx,row)).catch(()=>false)
+  if(!allowed){await ctx.db.patch(row._id,{...content,status:'failed',lastError:'Notification indisponible',inviteToken:undefined});return null}
+ }
  if(row.kind==='document_published'){
   const [prefix,versionKey,userId,...extra]=row.key.split(':')
   const versionId=versionKey?ctx.db.normalizeId('documentVersions',versionKey):null
@@ -166,4 +223,7 @@ export const retry=mutation({args:{roomId:v.id('rooms'),id:v.id('emailOutbox')},
  await ctx.db.insert('auditLogs',{actorId:user._id,event:'email.retry',resourceId:r._id,at:Date.now()});return {ok:true}
 }})
 /** Operator smoke test (CLI only): queues one real notification through the normal pipeline. */
-export const smokeTest=internalMutation({args:{to:v.string(),roomId:v.id('rooms')},handler:async(ctx,a)=>enqueue(ctx,{key:'smoke:'+Date.now(),kind:'access_granted',to:a.to,roomId:a.roomId,vars:{name:'Recette',room:'Salle de recette ADC',until:''}})})
+export const smokeTest=internalMutation({args:{to:v.string(),roomId:v.id('rooms')},handler:async(ctx,a)=>{
+ if(process.env.ADC_STAGING_CMS!=='true'||process.env.ADC_STAGING_ADMIN_UI!=='true'||!await ctx.db.get(a.roomId))throw Error('Unavailable')
+ return enqueue(ctx,{key:'smoke:'+Date.now(),kind:'access_granted',to:a.to,roomId:a.roomId,vars:{}})
+}})
