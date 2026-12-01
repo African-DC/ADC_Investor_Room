@@ -10,7 +10,7 @@ import { MAX_UPLOAD,MAX_MULTIPART_UPLOAD,UPLOAD_PART_BYTES,validUpload } from '.
 import { recordAuthorized } from './analytics'
 import { permits } from './lib/roomPolicy'
 import { storageShaMatches } from './lib/hash'
-import { hasAdminCapability } from './lib/adminPolicy'
+import { hasAdminCapability,isAdminRoomOpen } from './lib/adminPolicy'
 import { enqueue,documentNoticeRecipient } from './outbox'
 const maxSize=MAX_UPLOAD
 const REVIEW_RECEIPT_MS=15*60*1000
@@ -114,6 +114,7 @@ export const resolveItems=query({
 // Draft review is deliberately separate from investor publication policy.
 function reviewEnabled(){return enabled()&&process.env.ADC_STAGING_ADMIN_UI==='true'&&process.env.ADC_STAGING_CMS==='true'}
 async function draftVersionFor(ctx:QueryCtx|MutationCtx,roomId:Id<'rooms'>,documentId:Id<'documents'>){
+ if(!isAdminRoomOpen(await ctx.db.get(roomId)))return null
  const d=await ctx.db.get(documentId)
  if(!d||d.roomId!==roomId||d.status!=='draft'||!d.currentVersionId)return null
  const version=await ctx.db.get(d.currentVersionId)
